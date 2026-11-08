@@ -1,70 +1,114 @@
-//! A ball: one point joint of the body.
+//! A ball: one joint of the body, stored as a transform relative to its parent.
 
 use glam::{Quat, Vec3};
 
-use super::constraints::{SwingLimit, TwistLimit};
+use super::body::MassProperties;
+use super::constraints::{AngleRange, SwingLimit, TwistLimit};
 
-/// One joint of the body, stored as a node of the mesh's ball tree.
+/// One of the three rotation axes a joint can turn about, in the bone's frame.
 ///
-/// The bone that ends at this ball runs from its parent's position to
-/// `position`; that direction is the ball's forward vector (local +Y).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Ball {
-    /// World-space position.
-    pub position: Vec3,
-    /// Current roll of this bone about its own forward axis, in radians,
-    /// measured from its rest frame. The position alone cannot carry this, so
-    /// it is the one piece of orientation state a ball keeps. Most spider
-    /// joints lock it (see [`Joint::twist`]), which keeps it at zero.
-    pub twist: f32,
-    /// How this ball may sit relative to its parent. Ignored on the root.
-    pub joint: Joint,
+/// They are applied in the order [`Axis::ORDER`]: first X, then Z, then Y.
+/// X and Z bend the bone (swing); Y rolls it about itself (twist).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Axis {
+    X,
+    Z,
+    Y,
 }
 
-impl Ball {
-    pub fn new(position: Vec3, joint: Joint) -> Self {
-        Self { position, twist: 0.0, joint }
-    }
+impl Axis {
+    /// The order the joint rotations are applied in.
+    pub const ORDER: [Axis; 3] = [Axis::X, Axis::Z, Axis::Y];
 
-    /// A ball with no limits, for the root of the tree.
-    pub fn root(position: Vec3) -> Self {
-        Self::new(position, Joint::free(0.0))
+    pub fn unit(self) -> Vec3 {
+        match self {
+            Axis::X => Vec3::X,
+            Axis::Y => Vec3::Y,
+            Axis::Z => Vec3::Z,
+        }
     }
 }
 
-/// The constraints of the bone from a ball's parent to the ball.
+/// The current angles of a joint, one per [`Axis`], in radians.
+/// Axes the joint does not allow stay at zero.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct JointAngles {
+    pub x: f32,
+    pub z: f32,
+    pub y: f32,
+}
+
+impl JointAngles {
+    pub fn get(&self, axis: Axis) -> f32 {
+        match axis {
+            Axis::X => self.x,
+            Axis::Z => self.z,
+            Axis::Y => self.y,
+        }
+    }
+
+    pub fn set(&mut self, axis: Axis, angle: f32) {
+        match axis {
+            Axis::X => self.x = angle,
+            Axis::Z => self.z = angle,
+            Axis::Y => self.y = angle,
+        }
+    }
+
+    /// The joint's rotation: X, then Z, then Y, each about the frame left by the previous one.
+    pub fn rotation(&self) -> Quat {
+        Axis::ORDER
+            .iter()
+            .fold(Quat::IDENTITY, |rotation, &axis| rotation * Quat::from_axis_angle(axis.unit(), self.get(axis)))
+    }
+}
+
+/// The fixed description of the bone from a ball's parent to the ball.
 ///
-/// Angles are measured in the bone's **rest frame**: the parent's frame
-/// rotated by [`rest`](Self::rest). In that frame +Y is the rest direction of
-/// the bone and Z is its reference "up", which is what names the two swing
-/// axes and makes them distinguishable.
+/// The bone's frame is `parent frame * rest * angles.rotation()`; its local +Y
+/// points along the bone, and the ball sits `length` along it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Joint {
     /// Rest orientation of this bone relative to its parent's frame.
     pub rest: Quat,
-    /// Bone length (parent to ball). `None` leaves the distance free.
-    pub length: Option<f32>,
-    /// Allowed bend away from the rest direction, about local X and Z.
+    /// Bone length (parent to ball), in m.
+    pub length: f32,
+    /// Allowed bend about local X and local Z.
     pub swing: SwingLimit,
     /// Allowed roll about the bone.
     pub twist: TwistLimit,
 }
 
 impl Joint {
-    /// No angular limits and no fixed length beyond `length` (if `> 0`).
-    pub fn free(length: f32) -> Self {
-        Self {
-            rest: Quat::IDENTITY,
-            length: (length > 0.0).then_some(length),
-            swing: SwingLimit::FREE,
-            twist: TwistLimit::FREE,
+    /// A bone of `length` whose rest frame is `rest` (relative to the parent's
+    /// frame), bending within `swing` and with no twist.
+    pub fn new(rest: Quat, length: f32, swing: SwingLimit) -> Self {
+        Self { rest, length, swing, twist: TwistLimit::LOCKED }
+    }
+
+    /// The joint of the root ball: no bone at all.
+    pub fn root() -> Self {
+        Self::new(Quat::IDENTITY, 0.0, SwingLimit::LOCKED)
+    }
+
+    /// The range allowed about one axis.
+    pub fn range(&self, axis: Axis) -> AngleRange {
+        match axis {
+            Axis::X => self.swing.x,
+            Axis::Z => self.swing.z,
+            Axis::Y => self.twist.0,
         }
     }
 
-    /// A bone of fixed `length` whose rest frame is `rest` (relative to the
-    /// parent's frame), with no twist allowed.
-    pub fn new(rest: Quat, length: f32, swing: SwingLimit) -> Self {
-        Self { rest, length: Some(length), swing, twist: TwistLimit::LOCKED }
+    /// Whether the joint can turn about `axis` at all. A locked axis is not a
+    /// degree of freedom.
+    pub fn allows(&self, axis: Axis) -> bool {
+        self.range(axis) != AngleRange::LOCKED
+    }
+
+    /// The axes this joint can turn about, in application order.
+    pub fn free_axes(&self) -> impl Iterator<Item = Axis> + '_ {
+        Axis::ORDER.into_iter().filter(|&axis| self.allows(axis))
     }
 
     /// Rest frame from a rest direction and a reference up vector, both in the
@@ -79,5 +123,73 @@ impl Joint {
         let z = z.normalize();
         let x = y.cross(z);
         Quat::from_mat3(&glam::Mat3::from_cols(x, y, z))
+    }
+}
+
+/// One joint of the body, stored as a node of the spider's ball tree.
+///
+/// A ball is described *relative to its parent*: its [`Joint`] says where the
+/// bone sits at rest and how it may move, and `angles` says how far it has
+/// moved. Its world frame and position are derived from those by
+/// [`SpiderMech::update_kinematics`](super::SpiderMech::update_kinematics)
+/// and cached here for reading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ball {
+    pub joint: Joint,
+    pub angles: JointAngles,
+    /// Mass of the ball itself (a point mass at its position).
+    pub ball_mass: MassProperties,
+    /// Mass of the stick from the parent to this ball (none on the root).
+    pub stick_mass: Option<MassProperties>,
+    frame: Quat,
+    position: Vec3,
+}
+
+impl Ball {
+    pub(super) fn new(joint: Joint, ball_mass: MassProperties, stick_mass: Option<MassProperties>) -> Self {
+        Self {
+            joint,
+            angles: JointAngles::default(),
+            ball_mass,
+            stick_mass,
+            frame: Quat::IDENTITY,
+            position: Vec3::ZERO,
+        }
+    }
+
+    /// World-space position (as of the last kinematics update).
+    pub fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    /// World frame of the bone ending at this ball: local +Y along the bone.
+    pub fn frame(&self) -> Quat {
+        self.frame
+    }
+
+    pub(super) fn set_world(&mut self, frame: Quat, position: Vec3) {
+        self.frame = frame;
+        self.position = position;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn rotations_apply_x_then_z() {
+        let angles = JointAngles { x: FRAC_PI_2, z: FRAC_PI_2, y: 0.0 };
+        // X first takes the bone (Y) to Z; then Z about the turned frame sends it to -X.
+        let along = angles.rotation() * Vec3::Y;
+        assert!(along.abs_diff_eq(-Vec3::X, 1e-5), "{along}");
+    }
+
+    #[test]
+    fn hinge_has_one_free_axis() {
+        let hinge = Joint::new(Quat::IDENTITY, 1.0, SwingLimit::hinge_x(AngleRange::symmetric(1.0)));
+        assert_eq!(hinge.free_axes().collect::<Vec<_>>(), vec![Axis::X]);
+        assert_eq!(Joint::root().free_axes().count(), 0);
     }
 }

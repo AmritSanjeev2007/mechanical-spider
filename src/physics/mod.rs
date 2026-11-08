@@ -1,31 +1,43 @@
 //! Physics body for the mechanical spider.
 //!
-//! A [`Mesh`] is one rigid-ish body: it tracks its actual world pose and owns
-//! a tree of [`Ball`]s (an [`indextree::Arena`], so every ball is wrapped in a
-//! generic tree node). Each ball is a point joint: it knows its world position
-//! and the [`Joint`] limits that say how it may sit relative to its parent.
+//! A [`SpiderMech`] is the body: its head has a world position and
+//! orientation, and it owns a tree of [`Ball`]s (an [`indextree::Arena`], so
+//! every ball is wrapped in a generic tree node). Every ball is stored as a
+//! transform relative to its parent: a [`Joint`] (rest orientation, bone
+//! length, limits) plus its current [`JointAngles`].
+//!
+//! The [`Solver`] owns a spider and moves it: it keeps the generalized
+//! coordinates `q` and velocities `q̇`, and each [`Solver::step`] takes only
+//! the network's joint torques.
 //!
 //! Conventions (same as the display, and as Blender bones):
 //!
 //! * World is right-handed and **Z up**.
-//! * A bone's local frame has **+Y along the bone** (parent -> ball, the
-//!   "forward" vector). Local **X** and **Z** are the two swing axes, and local
-//!   Z doubles as the bone's reference "up" (its roll).
+//! * A bone's local frame has **+Y along the bone** (parent -> ball). Local
+//!   **X** and **Z** are the two bend (swing) axes and **Y** is roll (twist).
 //!
-//! Why the frames matter: the forward vector alone cannot tell the two swing
-//! axes apart (any rotation about forward gives an equally valid X/Z pair). We
-//! fix that by propagating a full frame down from the mesh's own orientation;
-//! see `constraints.typ` next to this file for the methods considered and why
-//! this one was picked.
+//! The maths is written up next to this file: `constraints.typ` (how joint
+//! limits are measured) and `fbd.typ` (forces, torques and the equations of
+//! motion the solver integrates).
 //!
-//! * [`ball`]        – [`Ball`] and its [`Joint`] limits.
-//! * [`constraints`] – swing/twist maths and the limit types.
-//! * [`mesh`]        – [`Mesh`], the ball tree, frame propagation and projection.
+//! * [`ball`]        – [`Ball`], [`Joint`], [`JointAngles`] and [`Axis`].
+//! * [`body`]        – mass and inertia tensors of the head, joints and sticks.
+//! * [`constants`]   – masses, sizes, ground and joint tuning, time step.
+//! * [`constraints`] – angle ranges and swing/twist maths.
+//! * [`contact`]     – the spring-damper ground model.
+//! * [`spider_mech`] – [`SpiderMech`], the ball tree and forward kinematics.
+//! * [`solver`]      – [`Solver`], the forward dynamics.
 
 pub mod ball;
+pub mod body;
+pub mod constants;
 pub mod constraints;
-pub mod mesh;
+pub mod contact;
+pub mod solver;
+pub mod spider_mech;
 
-pub use ball::{Ball, Joint};
+pub use ball::{Axis, Ball, Joint, JointAngles};
+pub use body::MassProperties;
 pub use constraints::{AngleRange, SwingLimit, TwistLimit};
-pub use mesh::{BallId, Mesh};
+pub use solver::{Solver, Velocities};
+pub use spider_mech::{BallId, Dof, SpiderMech};

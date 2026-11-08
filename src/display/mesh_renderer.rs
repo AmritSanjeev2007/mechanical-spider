@@ -1,4 +1,4 @@
-//! Draws a physics [`Mesh`] as balls and sticks.
+//! Draws a physics [`SpiderMech`] as balls and sticks.
 //!
 //! Every ball is an instanced sphere and every bone (parent ball -> child ball)
 //! an instanced cylinder, so a whole mesh costs two draw calls however many
@@ -18,8 +18,8 @@ use std::f32::consts::{PI, TAU};
 use glam::{Mat4, Vec3};
 use glow::HasContext;
 
-use super::gl_util::compile_program_from_files;
-use crate::physics::Mesh;
+use super::gl_util::{as_bytes, compile_program_from_files};
+use crate::physics::SpiderMech;
 
 const BALL_VERTEX_SHADER: &str = "./shaders/mesh_ball.vert";
 const STICK_VERTEX_SHADER: &str = "./shaders/mesh_stick.vert";
@@ -139,7 +139,7 @@ impl MeshRenderer {
     }
 
     /// Draws `mesh`. Call after the skybox, with depth testing on.
-    pub fn draw(&mut self, gl: &glow::Context, mesh: &Mesh, style: &MeshStyle, lighting: &MeshLighting) {
+    pub fn draw(&mut self, gl: &glow::Context, mesh: &SpiderMech, style: &MeshStyle, lighting: &MeshLighting) {
         self.build_instances(mesh, style);
 
         let ball_count = (self.ball_instances.len() / BALL_INSTANCE_FLOATS) as i32;
@@ -157,13 +157,13 @@ impl MeshRenderer {
         }
     }
 
-    fn build_instances(&mut self, mesh: &Mesh, style: &MeshStyle) {
+    fn build_instances(&mut self, mesh: &SpiderMech, style: &MeshStyle) {
         self.ball_instances.clear();
         self.stick_instances.clear();
         let root = mesh.root();
 
         for id in mesh.ids() {
-            let position = mesh.ball(id).position;
+            let position = mesh.ball(id).position();
             let is_leaf = mesh.children(id).next().is_none();
             let (radius, color) = if id == root {
                 (style.root_radius, style.root_color)
@@ -176,7 +176,7 @@ impl MeshRenderer {
             self.ball_instances.extend_from_slice(&color);
 
             if let Some(parent) = mesh.parent(id) {
-                let start = mesh.ball(parent).position;
+                let start = mesh.ball(parent).position();
                 self.stick_instances.extend_from_slice(&[start.x, start.y, start.z, style.stick_radius]);
                 self.stick_instances.extend_from_slice(&position.to_array());
                 self.stick_instances.extend_from_slice(&style.stick_color);
@@ -284,11 +284,6 @@ unsafe fn set_attributes(gl: &glow::Context, first_location: u32, layout: &[i32]
         }
         offset += size * 4;
     }
-}
-
-fn as_bytes<T: Copy>(data: &[T]) -> &[u8] {
-    // f32 and u32 have no padding or invalid bit patterns.
-    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
 }
 
 /// Unit sphere: positions only (each is also its own normal).

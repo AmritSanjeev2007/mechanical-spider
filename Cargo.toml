@@ -22,3 +22,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Physics: arena-backed generic tree that wraps each Ball in a node
 indextree = "4.9"
+# Physics: dense linear algebra for solving the equations of motion
+nalgebra = "0.34"
+rand = "0.10.3"
+# Terrain: fractal Perlin noise for generated ground
+noise = "0.9"

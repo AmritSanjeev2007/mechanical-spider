@@ -56,3 +56,9 @@ pub fn compile_program_from_files(
     compile_program(gl, &vertex_src, &fragment_src)
         .map_err(|e| format!("{vertex_path} + {fragment_path}: {e}"))
 }
+
+/// The raw bytes of a slice of plain numbers, for uploading to a GL buffer.
+pub fn as_bytes<T: Copy>(data: &[T]) -> &[u8] {
+    // f32 and u32 have no padding or invalid bit patterns.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
+}

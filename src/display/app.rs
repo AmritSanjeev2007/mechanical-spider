@@ -28,7 +28,9 @@ use super::grid::Grid;
 use super::input::{CameraInput, DragAction};
 use super::mesh_renderer::{MeshLighting, MeshRenderer, MeshStyle};
 use super::skybox::Skybox;
-use crate::physics::{Joint, Mesh, SwingLimit};
+use super::terrain_renderer::TerrainRenderer;
+use crate::physics::{Solver, SpiderMech};
+use crate::terrain::{HeightField, Terrain};
 
 const TITLE: &str = "Mechanical Spider";
 const INITIAL_SIZE: (u32, u32) = (1280, 720);
@@ -40,11 +42,12 @@ fn sky_texture_path() -> PathBuf {
     if manifest.exists() { manifest } else { PathBuf::from("assets/sky.png") }
 }
 
-/// Opens the window and runs until it is closed.
-pub fn run() -> Result<(), Box<dyn Error>> {
+/// Opens the window and runs until it is closed. The spider stands on
+/// `terrain`, which is both drawn and used by the physics.
+pub fn run(terrain: HeightField) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::default();
+    let mut app = App { terrain: Some(terrain), ..App::default() };
     event_loop.run_app(&mut app)?;
     match app.error.take() {
         Some(err) => Err(err.into()),
@@ -56,6 +59,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 struct App {
     display: Option<Display>,
     error: Option<String>,
+    /// Handed to the display when the window opens.
+    terrain: Option<HeightField>,
 }
 
 /// Everything that only exists while the window is open.
@@ -63,6 +68,7 @@ struct Display {
     // GL objects first so they are dropped before the context.
     skybox: Skybox,
     grid: Grid,
+    terrain_renderer: TerrainRenderer,
     mesh_renderer: MeshRenderer,
     renderer: imgui_glow_renderer::AutoRenderer,
     platform: WinitPlatform,
@@ -75,8 +81,12 @@ struct Display {
     input: CameraInput,
     last_frame: Instant,
 
-    /// Placeholder body until the simulation drives one.
-    demo_mesh: Mesh,
+    /// The ground, as the physics sees it (the renderer has its own copy as a mesh).
+    terrain: HeightField,
+    /// The demo spider and the physics that moves it.
+    solver: Solver,
+    /// Whether the physics runs (with zero torques the spider is a ragdoll).
+    simulate: bool,
     mesh_style: MeshStyle,
     show_mesh: bool,
 }
@@ -86,7 +96,8 @@ impl ApplicationHandler for App {
         if self.display.is_some() {
             return;
         }
-        match Display::new(event_loop) {
+        let terrain = self.terrain.take().expect("the terrain is handed over once, when the window opens");
+        match Display::new(event_loop, terrain) {
             Ok(display) => self.display = Some(display),
             Err(err) => {
                 self.error = Some(err.to_string());
@@ -139,13 +150,14 @@ impl ApplicationHandler for App {
             let gl = display.renderer.gl_context();
             display.skybox.destroy(gl);
             display.grid.destroy(gl);
+            display.terrain_renderer.destroy(gl);
             display.mesh_renderer.destroy(gl);
         }
     }
 }
 
 impl Display {
-    fn new(event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+    fn new(event_loop: &ActiveEventLoop, terrain: HeightField) -> Result<Self, Box<dyn Error>> {
         let window_attributes = WindowAttributes::default()
             .with_title(TITLE)
             .with_inner_size(LogicalSize::new(INITIAL_SIZE.0, INITIAL_SIZE.1));
@@ -203,7 +215,9 @@ impl Display {
         imgui.style_mut().scale_all_sizes(GUI_SCALE);
 
         let skybox = Skybox::new(&gl, &sky_texture_path())?;
-        let grid = Grid::new(&gl)?;
+        let mut grid = Grid::new(&gl)?;
+        grid.visible = false; // the terrain is the floor now; the grid can be turned back on
+        let terrain_renderer = TerrainRenderer::new(&gl, &terrain)?;
         let mesh_renderer = MeshRenderer::new(&gl)?;
         // The renderer takes ownership of the GL context; everything else borrows it back.
         let renderer = imgui_glow_renderer::AutoRenderer::new(gl, &mut imgui)
@@ -212,6 +226,7 @@ impl Display {
         Ok(Self {
             skybox,
             grid,
+            terrain_renderer,
             mesh_renderer,
             renderer,
             platform,
@@ -222,7 +237,9 @@ impl Display {
             camera: OrbitCamera::default(),
             input: CameraInput::new(),
             last_frame: Instant::now(),
-            demo_mesh: demo_spider(),
+            solver: demo_solver(&terrain),
+            terrain,
+            simulate: false,
             mesh_style: MeshStyle::default(),
             show_mesh: true,
         })
@@ -236,6 +253,11 @@ impl Display {
         let aspect = size.width as f32 / size.height as f32;
 
         self.input.drive_camera(&mut self.camera, size.height as f32);
+        if self.simulate {
+            // No controller: zero torques, so the spider falls like a ragdoll.
+            let torques = vec![0.0; self.solver.torque_count()];
+            self.solver.step(&torques);
+        }
 
         let gl = self.renderer.gl_context().clone();
         unsafe {
@@ -249,20 +271,30 @@ impl Display {
 
         // 2. Scene geometry, depth-tested against each other but always in front of the sky.
         let view_proj = self.camera.view_projection(aspect);
+        let lighting = MeshLighting {
+            view_proj,
+            eye: self.camera.eye(),
+            light_dir: sun_direction(self.skybox.sun_azimuth),
+        };
+        self.terrain_renderer.draw(&gl, &lighting);
         self.grid.draw(&gl, view_proj);
         if self.show_mesh {
-            let lighting = MeshLighting {
-                view_proj,
-                eye: self.camera.eye(),
-                light_dir: sun_direction(self.skybox.sun_azimuth),
-            };
-            self.mesh_renderer.draw(&gl, &self.demo_mesh, &self.mesh_style, &lighting);
+            self.mesh_renderer.draw(&gl, self.solver.spider(), &self.mesh_style, &lighting);
         }
 
         // 3. UI on top.
         let ui = self.imgui.frame();
         draw_camera_panel(ui, &mut self.camera, &mut self.skybox, &mut self.grid, self.input.current_drag());
-        draw_mesh_panel(ui, &mut self.show_mesh, &mut self.mesh_style);
+        let reset = draw_mesh_panel(
+            ui,
+            &mut self.show_mesh,
+            &mut self.terrain_renderer.visible,
+            &mut self.simulate,
+            &mut self.mesh_style,
+        );
+        if reset {
+            self.solver = demo_solver(&self.terrain);
+        }
         self.platform.prepare_render(ui, &self.window);
         let draw_data = self.imgui.render();
         // imgui 0.12 builds a slice from a null pointer when there are no draw
@@ -368,33 +400,24 @@ fn sun_direction(sun_azimuth: f32) -> glam::Vec3 {
     glam::Quat::from_rotation_z(sun_azimuth) * glam::Vec3::new(0.0, 1.0, 0.6).normalize()
 }
 
-/// A rough eight-legged body: a root ball with coxa -> femur -> tibia legs,
-/// four down each side, front legs pointing towards -Y (Blender front).
-fn demo_spider() -> Mesh {
-    use glam::{Quat, Vec3};
-    let mut mesh = Mesh::new(Vec3::new(0.0, 0.0, 0.6), Quat::IDENTITY);
-    let root = mesh.root();
-    for side in [1.0f32, -1.0] {
-        for k in 0..4 {
-            // -60 deg (forward) to +60 deg (back) around the body.
-            let a = (-60.0 + 40.0 * k as f32).to_radians();
-            let out = Vec3::new(side * a.cos(), a.sin(), 0.0);
-            let coxa = mesh.attach(root, Joint::new(Joint::rest_from_forward_up(out, Vec3::Z), 0.35, SwingLimit::FREE));
-            // Femur rises (+X rotation tilts the bone towards its local +Z, i.e. up)...
-            let femur = mesh.attach(coxa, Joint::new(Quat::from_rotation_x(0.7), 0.8, SwingLimit::FREE));
-            // ...and the tibia comes back down to the ground.
-            mesh.attach(femur, Joint::new(Quat::from_rotation_x(-1.9), 1.0, SwingLimit::FREE));
-        }
-    }
-    mesh
-}
-
-fn draw_mesh_panel(ui: &imgui::Ui, show: &mut bool, style: &mut MeshStyle) {
+/// Returns whether "Reset" was pressed.
+fn draw_mesh_panel(
+    ui: &imgui::Ui,
+    show: &mut bool,
+    show_terrain: &mut bool,
+    simulate: &mut bool,
+    style: &mut MeshStyle,
+) -> bool {
+    let mut reset = false;
     ui.window("Mesh")
         .position([10.0 * GUI_SCALE, 330.0 * GUI_SCALE], imgui::Condition::FirstUseEver)
         .size([300.0 * GUI_SCALE, 0.0], imgui::Condition::FirstUseEver)
         .build(|| {
             ui.checkbox("Show demo mesh", show);
+            ui.checkbox("Show terrain", show_terrain);
+            ui.checkbox("Simulate (ragdoll)", simulate);
+            ui.same_line();
+            reset = ui.button("Reset");
             ui.slider("Root radius", 0.02, 0.6, &mut style.root_radius);
             ui.slider("Ball radius", 0.02, 0.3, &mut style.ball_radius);
             ui.slider("Foot radius", 0.02, 0.3, &mut style.foot_radius);
@@ -404,4 +427,17 @@ fn draw_mesh_panel(ui: &imgui::Ui, show: &mut bool, style: &mut MeshStyle) {
             ui.color_edit3("Feet", &mut style.foot_color);
             ui.color_edit3("Sticks", &mut style.stick_color);
         });
+    reset
+}
+
+/// The demo spider standing on `terrain`, with the physics using that terrain:
+/// its demo pose is lifted by the ground height under the head.
+fn demo_solver(terrain: &HeightField) -> Solver {
+    let mut spider = SpiderMech::demo();
+    let lift = glam::Vec3::Z * terrain.height(0.0, 0.0);
+    spider.set_head_pose(spider.head_position() + lift, spider.head_orientation());
+    spider.update_kinematics();
+    let mut solver = Solver::new(spider);
+    solver.set_terrain(terrain.clone());
+    solver
 }
