@@ -54,11 +54,18 @@ pub struct CameraInput {
     drag: Option<DragAction>,
     /// Keys pressed since the last frame, with the modifiers held at the time.
     key_presses: Vec<(KeyCode, ModifiersState)>,
+    /// Keys held down now (pressed while the UI did not want the keyboard).
+    held: std::collections::HashSet<KeyCode>,
 }
 
 impl CameraInput {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether `key` is held down.
+    pub fn is_held(&self, key: KeyCode) -> bool {
+        self.held.contains(&key)
     }
 
     /// The drag in progress, if any (shown in the UI).
@@ -109,9 +116,18 @@ impl CameraInput {
                 self.scroll_modifiers = self.modifiers;
             }
 
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.held.remove(&code);
+                }
+            }
+
             WindowEvent::KeyboardInput { event, .. }
                 if !ui_wants_keyboard && event.state == ElementState::Pressed && !event.repeat =>
             {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.held.insert(code);
+                }
                 // Physical keys so the numpad works whether Num Lock is on or off.
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.key_presses.push((code, self.modifiers));
@@ -120,6 +136,7 @@ impl CameraInput {
 
             WindowEvent::Focused(false) => {
                 self.drag = None;
+                self.held.clear();
                 self.modifiers = ModifiersState::empty();
             }
             _ => {}

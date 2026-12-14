@@ -6,6 +6,7 @@ use indextree::{Arena, NodeId};
 use super::ball::{Axis, Ball, Joint};
 use super::constraints::{AngleRange, SwingLimit};
 use super::body::MassProperties;
+use super::constants::{FOOT_RADIUS, HEAD_RADIUS, JOINT_RADIUS};
 
 /// Handle to a ball inside a [`SpiderMech`].
 pub type BallId = NodeId;
@@ -86,6 +87,19 @@ impl SpiderMech {
 
     pub fn children(&self, id: BallId) -> impl Iterator<Item = BallId> + '_ {
         id.children(&self.balls)
+    }
+
+    /// Radius of `id` as a sphere touching the ground: [`HEAD_RADIUS`] for
+    /// the head, [`FOOT_RADIUS`] for a ball with no children, and
+    /// [`JOINT_RADIUS`] for every other ball. The display draws these sizes.
+    pub fn contact_radius(&self, id: BallId) -> f32 {
+        if id == self.head() {
+            HEAD_RADIUS
+        } else if self.children(id).next().is_none() {
+            FOOT_RADIUS
+        } else {
+            JOINT_RADIUS
+        }
     }
 
     /// Every ball, parents before children (pre-order from the head).
@@ -225,7 +239,7 @@ impl SpiderMech {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::constraints::{AngleRange, SwingLimit};
+    use crate::gpu_physics::constraints::{AngleRange, SwingLimit};
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
     /// Head at the origin, one leg pointing +X: a coxa that yaws, then a femur that hinges up and down.

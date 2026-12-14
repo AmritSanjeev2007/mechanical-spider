@@ -2,6 +2,8 @@
 name = "spider_mech"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` runs the viewer; the other programs are in src/bin.
+default-run = "spider_mech"
 
 [dependencies]
 # Windowing + OpenGL context
@@ -27,3 +29,8 @@ nalgebra = "0.34"
 rand = "0.10.3"
 # Terrain: fractal Perlin noise for generated ground
 noise = "0.9"
+# GPU physics: compute kernels in Rust, run through wgpu (Vulkan, Metal, DirectX 12)
+cubecl = { version = "0.11.3", features = ["wgpu"] }
+burn = { version = "0.22.1", features = ["wgpu", "autodiff", "std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

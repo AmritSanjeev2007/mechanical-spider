@@ -19,7 +19,8 @@ use glam::{Mat4, Vec3};
 use glow::HasContext;
 
 use super::gl_util::{as_bytes, compile_program_from_files};
-use crate::physics::SpiderMech;
+use crate::gpu_physics::SpiderMech;
+use crate::gpu_physics::constants::{FOOT_RADIUS, HEAD_RADIUS, JOINT_RADIUS};
 
 const BALL_VERTEX_SHADER: &str = "./shaders/mesh_ball.vert";
 const STICK_VERTEX_SHADER: &str = "./shaders/mesh_stick.vert";
@@ -46,19 +47,23 @@ pub struct MeshStyle {
     pub ball_color: [f32; 3],
     pub foot_color: [f32; 3],
     pub stick_color: [f32; 3],
+    /// Draw on top of everything, ignoring depth (an x-ray overlay).
+    pub x_ray: bool,
 }
 
 impl Default for MeshStyle {
     fn default() -> Self {
         Self {
-            root_radius: 0.22,
-            ball_radius: 0.09,
-            foot_radius: 0.07,
+            // The sizes the physics gives the balls for ground contact.
+            root_radius: HEAD_RADIUS,
+            ball_radius: JOINT_RADIUS,
+            foot_radius: FOOT_RADIUS,
             stick_radius: 0.04,
             root_color: [0.95, 0.55, 0.20],
             ball_color: [0.90, 0.90, 0.88],
             foot_color: [0.25, 0.75, 0.80],
             stick_color: [0.45, 0.47, 0.52],
+            x_ray: false,
         }
     }
 }
@@ -146,12 +151,34 @@ impl MeshRenderer {
         let stick_count = (self.stick_instances.len() / STICK_INSTANCE_FLOATS) as i32;
 
         unsafe {
-            gl.enable(glow::DEPTH_TEST);
+            if style.x_ray {
+                gl.disable(glow::DEPTH_TEST);
+            } else {
+                gl.enable(glow::DEPTH_TEST);
+            }
             gl.depth_mask(true);
 
             draw_shape(gl, self.ball_program, &self.ball_uniforms, &self.sphere, &self.ball_instances, ball_count, lighting);
             draw_shape(gl, self.stick_program, &self.stick_uniforms, &self.cylinder, &self.stick_instances, stick_count, lighting);
 
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+            gl.enable(glow::DEPTH_TEST);
+        }
+    }
+
+    /// Draws loose balls: `(centre, radius, colour)` each, for markers.
+    pub fn draw_balls(&mut self, gl: &glow::Context, balls: &[(Vec3, f32, [f32; 3])], lighting: &MeshLighting) {
+        self.ball_instances.clear();
+        for (centre, radius, color) in balls {
+            self.ball_instances.extend_from_slice(&[centre.x, centre.y, centre.z, *radius]);
+            self.ball_instances.extend_from_slice(color);
+        }
+        let count = balls.len() as i32;
+        unsafe {
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_mask(true);
+            draw_shape(gl, self.ball_program, &self.ball_uniforms, &self.sphere, &self.ball_instances, count, lighting);
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }

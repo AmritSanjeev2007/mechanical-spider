@@ -1,8 +1,8 @@
 //! Terrain: the surface the spider walks on.
 //!
 //! Every terrain is a [`Terrain`]: a height above each point of the XY plane
-//! (world is Z up), plus the surface normal there. The contact model in
-//! `physics/contact.rs` pushes the feet out of it.
+//! (world is Z up), plus the surface normal there. The GPU solver's ground
+//! contact (`gpu_physics/kernel.rs`) pushes the spider out of it.
 //!
 //! There are three ways to get one:
 //!

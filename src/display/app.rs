@@ -19,6 +19,7 @@ use raw_window_handle::HasWindowHandle;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{Event, WindowEvent};
+use winit::keyboard::KeyCode;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
@@ -26,11 +27,16 @@ use super::constants::{GUI_BASE_FONT_SIZE, GUI_SCALE};
 use super::camera::{OrbitCamera, OrbitStyle, Projection, ViewPreset};
 use super::grid::Grid;
 use super::input::{CameraInput, DragAction};
+use super::gpu_demo::{self, GpuDemo};
 use super::mesh_renderer::{MeshLighting, MeshRenderer, MeshStyle};
 use super::skybox::Skybox;
 use super::terrain_renderer::TerrainRenderer;
-use crate::physics::{Solver, SpiderMech};
+use super::drive_view::DriveView;
+use super::training_view::TrainingView;
+use crate::gpu_physics::GpuSolver;
+use crate::gpu_physics::SpiderMech;
 use crate::terrain::{HeightField, Terrain};
+use crate::training::{Driver, TrainingRun};
 
 const TITLE: &str = "Mechanical Spider";
 const INITIAL_SIZE: (u32, u32) = (1280, 720);
@@ -45,9 +51,25 @@ fn sky_texture_path() -> PathBuf {
 /// Opens the window and runs until it is closed. The spider stands on
 /// `terrain`, which is both drawn and used by the physics.
 pub fn run(terrain: HeightField) -> Result<(), Box<dyn Error>> {
+    run_app(App { terrain: Some(terrain), ..App::default() })
+}
+
+/// Opens the window while `training` runs in the background, and replays
+/// each round's winner as it arrives, on the terrain it walked on.
+pub fn run_training(training: TrainingRun) -> Result<(), Box<dyn Error>> {
+    let terrain = training.terrains[0].clone();
+    run_app(App { terrain: Some(terrain), training: Some(training), ..App::default() })
+}
+
+/// Opens the window with `driver`'s spider, steered with WASD relative to the camera.
+pub fn run_drive(driver: Driver) -> Result<(), Box<dyn Error>> {
+    let terrain = driver.terrain().clone();
+    run_app(App { terrain: Some(terrain), drive: Some(driver), ..App::default() })
+}
+
+fn run_app(mut app: App) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { terrain: Some(terrain), ..App::default() };
     event_loop.run_app(&mut app)?;
     match app.error.take() {
         Some(err) => Err(err.into()),
@@ -61,6 +83,10 @@ struct App {
     error: Option<String>,
     /// Handed to the display when the window opens.
     terrain: Option<HeightField>,
+    /// Handed to the display when the window opens, in training mode.
+    training: Option<TrainingRun>,
+    /// Handed to the display when the window opens, in drive mode.
+    drive: Option<Driver>,
 }
 
 /// Everything that only exists while the window is open.
@@ -83,12 +109,24 @@ struct Display {
 
     /// The ground, as the physics sees it (the renderer has its own copy as a mesh).
     terrain: HeightField,
-    /// The demo spider and the physics that moves it.
-    solver: Solver,
+    /// The demo spider and the GPU physics that moves it.
+    demo: DemoSpider,
     /// Whether the physics runs (with zero torques the spider is a ragdoll).
     simulate: bool,
     mesh_style: MeshStyle,
     show_mesh: bool,
+    /// A field of GPU spiders, to show many simulated at once (None until started).
+    gpu_demo: Option<GpuDemo>,
+    /// Whether the GPU spiders are being simulated.
+    gpu_running: bool,
+    /// Why the GPU demo could not start, if it failed.
+    gpu_error: Option<String>,
+    /// In training mode: the winner replay and training stats.
+    training: Option<TrainingView>,
+    /// When the training view was last advanced.
+    training_clock: Instant,
+    /// In drive mode: the hand-steered spider.
+    drive: Option<DriveView>,
 }
 
 impl ApplicationHandler for App {
@@ -97,7 +135,9 @@ impl ApplicationHandler for App {
             return;
         }
         let terrain = self.terrain.take().expect("the terrain is handed over once, when the window opens");
-        match Display::new(event_loop, terrain) {
+        let training = self.training.take();
+        let drive = self.drive.take();
+        match Display::new(event_loop, terrain, training, drive) {
             Ok(display) => self.display = Some(display),
             Err(err) => {
                 self.error = Some(err.to_string());
@@ -157,7 +197,12 @@ impl ApplicationHandler for App {
 }
 
 impl Display {
-    fn new(event_loop: &ActiveEventLoop, terrain: HeightField) -> Result<Self, Box<dyn Error>> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        terrain: HeightField,
+        training: Option<TrainingRun>,
+        drive: Option<Driver>,
+    ) -> Result<Self, Box<dyn Error>> {
         let window_attributes = WindowAttributes::default()
             .with_title(TITLE)
             .with_inner_size(LogicalSize::new(INITIAL_SIZE.0, INITIAL_SIZE.1));
@@ -237,11 +282,17 @@ impl Display {
             camera: OrbitCamera::default(),
             input: CameraInput::new(),
             last_frame: Instant::now(),
-            solver: demo_solver(&terrain),
+            demo: DemoSpider::new(&terrain),
             terrain,
             simulate: false,
             mesh_style: MeshStyle::default(),
             show_mesh: true,
+            gpu_demo: None,
+            gpu_running: false,
+            gpu_error: None,
+            training: training.map(TrainingView::new),
+            training_clock: Instant::now(),
+            drive: drive.map(DriveView::new),
         })
     }
 
@@ -255,11 +306,55 @@ impl Display {
         self.input.drive_camera(&mut self.camera, size.height as f32);
         if self.simulate {
             // No controller: zero torques, so the spider falls like a ragdoll.
-            let torques = vec![0.0; self.solver.torque_count()];
-            self.solver.step(&torques);
+            self.demo.step(&self.terrain);
+        }
+        if let (Some(demo), true) = (self.gpu_demo.as_mut(), self.gpu_running) {
+            demo.step();
+        }
+        let now = Instant::now();
+        let dt = (now - self.training_clock).as_secs_f32();
+        self.training_clock = now;
+        let mut new_level = None;
+        if let Some(view) = self.training.as_mut() {
+            new_level = view.update(dt);
+            if view.follow && view.winner.is_some() {
+                self.camera.target = view.spider.head_position();
+            }
+        }
+
+        if let Some(view) = self.drive.as_mut() {
+            // WASD on the ground plane, relative to where the camera looks.
+            let flat = |v: glam::Vec3| glam::Vec2::new(v.x, v.y).normalize_or_zero();
+            let mut forward = flat(self.camera.forward());
+            if forward == glam::Vec2::ZERO {
+                forward = flat(self.camera.up()); // looking straight down
+            }
+            let right = glam::Vec2::new(forward.y, -forward.x);
+            let mut direction = glam::Vec2::ZERO;
+            for (key, d) in [(KeyCode::KeyW, forward), (KeyCode::KeyS, -forward), (KeyCode::KeyD, right), (KeyCode::KeyA, -right)] {
+                if self.input.is_held(key) {
+                    direction += d;
+                }
+            }
+            view.update(dt, (direction != glam::Vec2::ZERO).then_some(direction));
+            if view.follow {
+                self.camera.target = view.spider.head_position();
+            }
         }
 
         let gl = self.renderer.gl_context().clone();
+        if let (Some(level), Some(view)) = (new_level, &self.training) {
+            // The winner walked on another curriculum level: show its terrain.
+            match TerrainRenderer::new(&gl, &view.run.terrains[level]) {
+                Ok(mut renderer) => {
+                    renderer.visible = self.terrain_renderer.visible;
+                    self.terrain_renderer.destroy(&gl);
+                    self.terrain_renderer = renderer;
+                    self.terrain = view.run.terrains[level].clone();
+                }
+                Err(err) => eprintln!("could not build the terrain mesh: {err}"),
+            }
+        }
         unsafe {
             gl.viewport(0, 0, size.width as i32, size.height as i32);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
@@ -278,8 +373,25 @@ impl Display {
         };
         self.terrain_renderer.draw(&gl, &lighting);
         self.grid.draw(&gl, view_proj);
-        if self.show_mesh {
-            self.mesh_renderer.draw(&gl, self.solver.spider(), &self.mesh_style, &lighting);
+        if let Some(view) = &self.training {
+            // Training mode: only the round winner's replay, and its target.
+            if let Some(winner) = &view.winner {
+                self.mesh_renderer.draw(&gl, &view.spider, &self.mesh_style, &lighting);
+                let target = glam::Vec3::from_array(winner.target) + glam::Vec3::Z * 0.15;
+                self.mesh_renderer.draw_balls(&gl, &[(target, 0.15, [0.2, 0.9, 0.3])], &lighting);
+            }
+        } else if let Some(view) = &self.drive {
+            self.mesh_renderer.draw(&gl, &view.spider, &self.mesh_style, &lighting);
+            let target = view.driver.target() + glam::Vec3::Z * 0.15;
+            self.mesh_renderer.draw_balls(&gl, &[(target, 0.15, [0.2, 0.9, 0.3])], &lighting);
+        } else if let Some(demo) = &self.gpu_demo {
+            // The GPU spiders replace the demo spider.
+            let gpu_style = gpu_demo::gpu_style(&self.mesh_style);
+            for spider in demo.gpu_spiders() {
+                self.mesh_renderer.draw(&gl, spider, &gpu_style, &lighting);
+            }
+        } else if self.show_mesh {
+            self.mesh_renderer.draw(&gl, &self.demo.spider, &self.mesh_style, &lighting);
         }
 
         // 3. UI on top.
@@ -293,7 +405,44 @@ impl Display {
             &mut self.mesh_style,
         );
         if reset {
-            self.solver = demo_solver(&self.terrain);
+            self.demo = DemoSpider::new(&self.terrain);
+        }
+        let gpu_action = match (self.training.as_mut(), self.drive.as_mut()) {
+            (Some(view), _) => {
+                view.draw_panel(ui, GUI_SCALE);
+                GpuAction::None
+            }
+            (None, Some(view)) => {
+                view.draw_panel(ui, GUI_SCALE);
+                GpuAction::None
+            }
+            (None, None) => draw_gpu_panel(ui, self.gpu_demo.as_mut(), &mut self.gpu_running, self.gpu_error.as_deref()),
+        };
+        match gpu_action {
+            GpuAction::None => {}
+            GpuAction::Start => {
+                // Starting fails (panics inside wgpu) when there is no usable GPU.
+                let terrain = &self.terrain;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| GpuDemo::new(terrain))) {
+                    Ok(demo) => {
+                        self.gpu_demo = Some(demo);
+                        self.gpu_running = true;
+                        self.gpu_error = None;
+                    }
+                    Err(panic) => {
+                        let message = panic
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "unknown error".into());
+                        self.gpu_error = Some(message);
+                    }
+                }
+            }
+            GpuAction::Stop => {
+                self.gpu_demo = None;
+                self.gpu_running = false;
+            }
         }
         self.platform.prepare_render(ui, &self.window);
         let draw_data = self.imgui.render();
@@ -430,14 +579,81 @@ fn draw_mesh_panel(
     reset
 }
 
-/// The demo spider standing on `terrain`, with the physics using that terrain:
-/// its demo pose is lifted by the ground height under the head.
-fn demo_solver(terrain: &HeightField) -> Solver {
-    let mut spider = SpiderMech::demo();
-    let lift = glam::Vec3::Z * terrain.height(0.0, 0.0);
-    spider.set_head_pose(spider.head_position() + lift, spider.head_orientation());
-    spider.update_kinematics();
-    let mut solver = Solver::new(spider);
-    solver.set_terrain(terrain.clone());
-    solver
+/// What the GPU panel asked for this frame.
+enum GpuAction {
+    None,
+    Start,
+    Stop,
+}
+
+fn draw_gpu_panel(ui: &imgui::Ui, demo: Option<&mut GpuDemo>, running: &mut bool, error: Option<&str>) -> GpuAction {
+    let mut action = GpuAction::None;
+    ui.window("GPU physics")
+        .position([320.0 * GUI_SCALE, 10.0 * GUI_SCALE], imgui::Condition::FirstUseEver)
+        .size([300.0 * GUI_SCALE, 0.0], imgui::Condition::FirstUseEver)
+        .build(|| match demo {
+            None => {
+                ui.text_wrapped("Simulate a grid of spiders on the GPU, each waving its legs out of step.");
+                if ui.button("Start GPU spiders") {
+                    action = GpuAction::Start;
+                }
+                if let Some(error) = error {
+                    ui.text_wrapped(format!("Could not start: {error}"));
+                }
+            }
+            Some(demo) => {
+                ui.checkbox("Run", running);
+                ui.same_line();
+                ui.checkbox("Wave legs", &mut demo.wave);
+                ui.same_line();
+                if ui.button("Stop") {
+                    action = GpuAction::Stop;
+                }
+                ui.text(format!("{} spiders, {:.1} ms per GPU step", demo.count(), demo.step_ms));
+            }
+        });
+    action
+}
+
+/// The demo spider, simulated as a single GPU environment. The GPU solver is
+/// made the first time the physics runs, so the viewer opens quickly and
+/// still shows the spider on a machine where the GPU cannot start.
+struct DemoSpider {
+    /// The spider as drawn, posed from the last physics step.
+    spider: SpiderMech,
+    gpu: Option<GpuSolver>,
+    /// Set once making the GPU solver has failed, so it is not retried every frame.
+    gpu_failed: bool,
+}
+
+impl DemoSpider {
+    /// The demo spider standing on `terrain`: its demo pose is lifted by the
+    /// ground height under the head.
+    fn new(terrain: &HeightField) -> Self {
+        let mut spider = SpiderMech::demo();
+        let lift = glam::Vec3::Z * terrain.height(0.0, 0.0);
+        spider.set_head_pose(spider.head_position() + lift, spider.head_orientation());
+        spider.update_kinematics();
+        Self { spider, gpu: None, gpu_failed: false }
+    }
+
+    /// One physics step with zero torques: the spider falls like a ragdoll.
+    fn step(&mut self, terrain: &HeightField) {
+        if self.gpu.is_none() && !self.gpu_failed {
+            let spider = &self.spider;
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| GpuSolver::new(spider, 1, terrain))) {
+                Ok(gpu) => self.gpu = Some(gpu),
+                Err(_) => {
+                    eprintln!("could not start the GPU physics; the demo spider stays still");
+                    self.gpu_failed = true;
+                }
+            }
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            let torques = vec![0.0; gpu.torque_count()];
+            gpu.step(&torques);
+            gpu.download();
+            gpu.apply_pose(0, &mut self.spider);
+        }
+    }
 }

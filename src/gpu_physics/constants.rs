@@ -10,11 +10,16 @@ use glam::Vec3;
 
 /// Mass of the head (the root ball), in kg.
 pub const HEAD_MASS: f32 = 5.0;
-/// Radius of the head, treated as a solid sphere for its inertia, in m.
+/// Radius of the head, in m: a solid sphere for its inertia, and the size of
+/// the ball that touches the ground.
 pub const HEAD_RADIUS: f32 = 0.25;
 
 /// Mass of every joint (non-root ball), treated as a point mass, in kg.
 pub const JOINT_MASS: f32 = 0.2;
+/// Radius of a joint ball (neither the head nor a foot) for ground contact, in m.
+pub const JOINT_RADIUS: f32 = 0.09;
+/// Radius of a foot (a ball with no children) for ground contact, in m.
+pub const FOOT_RADIUS: f32 = 0.07;
 
 /// Density of the stick material, in kg/m³ (roughly a hard plastic).
 pub const STICK_DENSITY: f32 = 1200.0;
@@ -40,9 +45,25 @@ pub const CONTACT_DAMPING: f32 = 150.0;
 pub const FRICTION_STIFFNESS: f32 = 10_000.0;
 /// Damping of the tangential anchor spring, in N·s/m.
 pub const FRICTION_DAMPING: f32 = 100.0;
+/// Points along each leg bone where it is tested against the ground as a
+/// capsule of radius [`LEG_RADIUS`], evenly spaced: point `k` (from 1) is at
+/// the fraction `k / (n + 1)`, so 0.25, 0.5 and 0.75 for 3. The ends are
+/// balls, which have their own contact.
+pub const BONE_GROUND_SAMPLES: usize = 3;
 /// Default friction coefficient between a ball and the ground
-/// ([`Solver::friction`](super::solver::Solver::friction) can change it).
+/// ([`GpuSolver::friction`](crate::gpu_physics::GpuSolver::friction) can change it).
 pub const FRICTION_COEFFICIENT: f32 = 0.8;
+
+// ---------------------------------------------------------------------------
+// Contact between the legs (see contact.rs, `closest_points_on_segments`)
+// ---------------------------------------------------------------------------
+
+/// Radius of a leg bone as a capsule, in m: two bones touch closer than twice this.
+pub const LEG_RADIUS: f32 = 0.05;
+/// Stiffness of the push between two touching bones, in N/m.
+pub const LEG_CONTACT_STIFFNESS: f32 = 20_000.0;
+/// Damping of that push, in N·s/m.
+pub const LEG_CONTACT_DAMPING: f32 = 150.0;
 
 // ---------------------------------------------------------------------------
 // Joints
@@ -59,7 +80,7 @@ pub const JOINT_DAMPING: f32 = 0.5;
 // Time stepping
 // ---------------------------------------------------------------------------
 
-/// Length of one simulation step (one call to `Solver::step`), in s.
+/// Length of one simulation step (one call to `GpuSolver::step`), in s.
 pub const TIME_STEP: f32 = 1.0 / 60.0;
 /// Sub-steps per step. The ground is stiff, so each sub-step must be short.
 pub const SUBSTEPS: u32 = 20;
