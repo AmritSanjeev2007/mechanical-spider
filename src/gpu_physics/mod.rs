@@ -26,7 +26,9 @@
 //!
 //! * [`ball`]        – [`Ball`], [`Joint`], [`JointAngles`] and [`Axis`].
 //! * [`body`]        – mass and inertia tensors of the head, joints and sticks.
-//! * [`constants`]   – masses, sizes, ground and joint tuning, time step.
+//! * [`constants`]   – the demo spider's masses, sizes, ground and joint tuning, time step.
+//! * [`physics_params`] – the tuning that depends on a spider's size.
+//! * [`servo`]       – [`ServoModel`], the real robot's actuators.
 //! * [`constraints`] – angle ranges and swing/twist maths.
 //! * [`spider_mech`] – [`SpiderMech`], the ball tree and forward kinematics.
 //! * [`topology`]    – the spider's shape as flat arrays.
@@ -42,6 +44,8 @@ pub mod body;
 pub mod constants;
 pub mod constraints;
 pub mod kernel;
+pub mod physics_params;
+pub mod servo;
 pub mod solver;
 pub mod spider_mech;
 pub mod topology;
@@ -49,7 +53,9 @@ pub mod topology;
 pub use ball::{Axis, Ball, Joint, JointAngles};
 pub use body::MassProperties;
 pub use constraints::{AngleRange, SwingLimit, TwistLimit};
-pub use solver::{GpuSolver, PdGains, Velocities};
+pub use physics_params::PhysicsParams;
+pub use servo::ServoModel;
+pub use solver::{GpuSolver, PdGains, ServoLoad, Velocities};
 pub use spider_mech::{BallId, Dof, SpiderMech};
 pub use topology::Topology;
 

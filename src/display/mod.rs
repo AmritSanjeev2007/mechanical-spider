@@ -9,6 +9,7 @@
 //! * [`grid`]   – floor grid with X/Y axes at z = 0 (off by default; the terrain is the floor).
 //! * [`terrain_renderer`] – draws the terrain height field as a lit mesh.
 //! * [`training_view`] – in training mode, replays each round's winner and shows training stats.
+//! * [`walk_view`] – the real robot, steered by hand through its walking controller.
 //! * [`mesh_renderer`] – draws a physics `SpiderMech` as balls and sticks.
 //! * [`gpu_demo`] – a field of GPU-simulated spiders, to show many running at once.
 //! * [`input`]  – collects mouse/keyboard events and turns them into camera actions.
@@ -27,5 +28,6 @@ pub mod mesh_renderer;
 pub mod skybox;
 pub mod terrain_renderer;
 pub mod training_view;
+pub mod walk_view;
 
-pub use app::{run, run_drive, run_training};
+pub use app::{run, run_drive, run_training, run_walk};

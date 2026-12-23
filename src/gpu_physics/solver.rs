@@ -9,11 +9,16 @@ use cubecl::wgpu::{AutoCompiler, WgpuDevice, WgpuRuntime};
 use glam::{Quat, Vec3};
 
 use super::kernel::{
-    self, ANCHOR_FLOATS, CONTROL_COUNT, CONTROL_KD, CONTROL_KP, CONTROL_MAX_TORQUE, PARAM_COUNT, PARAM_DT,
-    PARAM_FRICTION, PARAM_GRAVITY, PARAM_GROUND, TERRAIN_HEADER,
+    self, ANCHOR_FLOATS, CONTROL_ARMATURE, CONTROL_BACK_EMF, CONTROL_COUNT, CONTROL_DEAD_BAND, CONTROL_DELAY, CONTROL_FRICTION,
+    CONTROL_FRICTION_SPEED, CONTROL_KD, CONTROL_KP, CONTROL_MAX_DUTY, CONTROL_MAX_TORQUE, CONTROL_STALL,
+    LOAD_FLOATS, MODE_PD, MODE_SERVO, MODE_TORQUE, PARAM_CONTACT_DAMPING, PARAM_CONTACT_STIFFNESS, PARAM_COUNT, PARAM_DT,
+    PARAM_FRICTION, PARAM_FRICTION_DAMPING, PARAM_FRICTION_STIFFNESS, PARAM_GRAVITY, PARAM_GROUND, PARAM_JOINT_DAMPING,
+    PARAM_LEG_DAMPING, PARAM_LEG_RADIUS, PARAM_LEG_STIFFNESS, PARAM_LIMIT_DAMPING, PARAM_LIMIT_STIFFNESS, TERRAIN_HEADER,
 };
+use super::physics_params::PhysicsParams;
+use super::servo::ServoModel;
 use super::topology::Topology;
-use crate::gpu_physics::constants::{FRICTION_COEFFICIENT, GRAVITY, SUBSTEPS, TIME_STEP};
+use crate::gpu_physics::constants::GRAVITY;
 use crate::gpu_physics::SpiderMech;
 use crate::terrain::HeightField;
 
@@ -43,6 +48,17 @@ impl Default for PdGains {
     }
 }
 
+impl PdGains {
+    /// The gains as the kernel's `control` buffer.
+    fn control(&self) -> [f32; CONTROL_COUNT] {
+        let mut control = [0.0; CONTROL_COUNT];
+        control[CONTROL_KP] = self.kp;
+        control[CONTROL_KD] = self.kd;
+        control[CONTROL_MAX_TORQUE] = self.max_torque;
+        control
+    }
+}
+
 /// The generalized velocities `q̇` of one spider.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Velocities {
@@ -68,7 +84,7 @@ impl Velocities {
 /// size), chosen per spider with [`set_terrain_index`](Self::set_terrain_index).
 ///
 /// The state lives on the GPU. [`step`](Self::step) advances every spider by
-/// one [`TIME_STEP`]; [`download`](Self::download) copies the state back so
+/// one [`PhysicsParams::time_step`]; [`download`](Self::download) copies the state back so
 /// [`pose`](Self::pose) and [`velocities`](Self::velocities) can read it.
 pub struct GpuSolver {
     pub(crate) client: Client,
@@ -84,14 +100,21 @@ pub struct GpuSolver {
     pub(crate) velocities: Handle,
     pub(crate) anchors: Handle,
     pub(crate) effort: Handle,
+    /// The last two steps' servo targets, for the servos' delay.
+    pub(crate) sent: Handle,
+    /// How hard each servo worked in the last step.
+    pub(crate) load: Handle,
     /// The last downloaded (or uploaded) state, `count` entries each.
     host_poses: Vec<f32>,
     host_velocities: Vec<f32>,
     host_anchors: Vec<f32>,
+    host_load: Vec<f32>,
     host_terrain_index: Vec<u32>,
     /// Gravitational acceleration; defaults to [`GRAVITY`].
     pub gravity: Vec3,
-    /// Friction coefficient; defaults to [`FRICTION_COEFFICIENT`].
+    /// Time step and contact tuning, from the spider.
+    pub physics: PhysicsParams,
+    /// Friction coefficient; defaults to [`PhysicsParams::friction`].
     pub friction: f32,
     /// Whether the ground pushes back; on by default.
     pub ground_enabled: bool,
@@ -130,6 +153,8 @@ impl GpuSolver {
         let host_velocities = vec![0.0; count * topology.velocity_len()];
         let host_anchors = vec![0.0; count * topology.bodies * ANCHOR_FLOATS];
         let host_terrain_index = vec![0u32; count];
+        let host_load = vec![0.0; count * topology.dofs * LOAD_FLOATS];
+        let sent = sent_from(&host_poses, &topology);
 
         Self {
             topo_f: client.create_from_slice(f32::as_bytes(&topology.floats)),
@@ -142,15 +167,19 @@ impl GpuSolver {
             velocities: client.create_from_slice(f32::as_bytes(&host_velocities)),
             anchors: client.create_from_slice(f32::as_bytes(&host_anchors)),
             effort: client.empty(count * 4),
+            sent: client.create_from_slice(f32::as_bytes(&sent)),
+            load: client.create_from_slice(f32::as_bytes(&host_load)),
             client,
             topology,
             count,
             host_poses,
             host_velocities,
             host_anchors,
+            host_load,
             host_terrain_index,
             gravity: GRAVITY,
-            friction: FRICTION_COEFFICIENT,
+            physics: spider.physics,
+            friction: spider.physics.friction,
             ground_enabled: true,
         }
     }
@@ -169,13 +198,13 @@ impl GpuSolver {
         &self.topology
     }
 
-    /// Advances every environment by [`TIME_STEP`]. `torques` holds
+    /// Advances every environment by one time step. `torques` holds
     /// [`torque_count`](Self::torque_count) values per environment, one
     /// environment after another, held constant over the step.
     pub fn step(&mut self, torques: &[f32]) {
         assert_eq!(torques.len(), self.count * self.topology.dofs, "one torque per degree of freedom per environment");
         let commands = self.client.create_from_slice(f32::as_bytes(torques));
-        self.launch(commands, PdGains::default(), false);
+        self.launch(commands, [0.0; CONTROL_COUNT], MODE_TORQUE);
     }
 
     /// Like [`step`](Self::step), but with actions in `[-1, 1]` that a PD
@@ -184,26 +213,59 @@ impl GpuSolver {
     pub fn step_pd(&mut self, actions: &[f32], gains: PdGains) {
         assert_eq!(actions.len(), self.count * self.topology.dofs, "one action per degree of freedom per environment");
         let commands = self.client.create_from_slice(f32::as_bytes(actions));
-        self.launch(commands, gains, true);
+        self.launch(commands, gains.control(), MODE_PD);
     }
 
     /// Like [`step_pd`](Self::step_pd), with the actions already on the GPU.
     pub(crate) fn step_pd_handle(&mut self, actions: Handle, gains: PdGains) {
-        self.launch(actions, gains, true);
+        self.launch(actions, gains.control(), MODE_PD);
     }
 
-    fn launch(&mut self, commands: Handle, gains: PdGains, pd: bool) {
+    /// Like [`step`](Self::step), but with target angles in rad for `servo`
+    /// in every joint.
+    pub fn step_servo(&mut self, targets: &[f32], servo: &ServoModel) {
+        assert_eq!(targets.len(), self.count * self.topology.dofs, "one target per degree of freedom per environment");
+        let commands = self.client.create_from_slice(f32::as_bytes(targets));
+        self.step_servo_handle(commands, servo);
+    }
+
+    /// Like [`step_servo`](Self::step_servo), with the targets already on the GPU.
+    pub(crate) fn step_servo_handle(&mut self, targets: Handle, servo: &ServoModel) {
+        let substep = self.physics.time_step / self.physics.substeps as f32;
+        let mut control = [0.0f32; CONTROL_COUNT];
+        control[CONTROL_KP] = servo.kp;
+        control[CONTROL_KD] = servo.kd;
+        control[CONTROL_MAX_TORQUE] = servo.rated();
+        control[CONTROL_STALL] = servo.stall();
+        control[CONTROL_BACK_EMF] = servo.back_emf();
+        control[CONTROL_MAX_DUTY] = servo.max_duty;
+        control[CONTROL_DEAD_BAND] = servo.dead_band;
+        control[CONTROL_FRICTION] = servo.friction;
+        control[CONTROL_FRICTION_SPEED] = ServoModel::FRICTION_SPEED;
+        control[CONTROL_ARMATURE] = servo.armature;
+        control[CONTROL_DELAY] = (servo.delay / substep).round();
+        self.launch(targets, control, MODE_SERVO);
+    }
+
+    fn launch(&mut self, commands: Handle, control: [f32; CONTROL_COUNT], mode: u32) {
         let dofs = self.topology.dofs;
         let mut params = [0.0f32; PARAM_COUNT];
         params[PARAM_GRAVITY..PARAM_GRAVITY + 3].copy_from_slice(&self.gravity.to_array());
         params[PARAM_FRICTION] = self.friction;
         params[PARAM_GROUND] = if self.ground_enabled { 1.0 } else { 0.0 };
-        params[PARAM_DT] = TIME_STEP / SUBSTEPS as f32;
+        let physics = &self.physics;
+        params[PARAM_DT] = physics.time_step / physics.substeps as f32;
+        params[PARAM_CONTACT_STIFFNESS] = physics.contact_stiffness;
+        params[PARAM_CONTACT_DAMPING] = physics.contact_damping;
+        params[PARAM_FRICTION_STIFFNESS] = physics.friction_stiffness;
+        params[PARAM_FRICTION_DAMPING] = physics.friction_damping;
+        params[PARAM_LEG_RADIUS] = physics.leg_radius;
+        params[PARAM_LEG_STIFFNESS] = physics.leg_contact_stiffness;
+        params[PARAM_LEG_DAMPING] = physics.leg_contact_damping;
+        params[PARAM_LIMIT_STIFFNESS] = physics.joint_limit_stiffness;
+        params[PARAM_LIMIT_DAMPING] = physics.joint_limit_damping;
+        params[PARAM_JOINT_DAMPING] = physics.joint_damping;
         let params = self.client.create_from_slice(f32::as_bytes(&params));
-        let mut control = [0.0f32; CONTROL_COUNT];
-        control[CONTROL_KP] = gains.kp;
-        control[CONTROL_KD] = gains.kd;
-        control[CONTROL_MAX_TORQUE] = gains.max_torque;
         let control = self.client.create_from_slice(f32::as_bytes(&control));
 
         let bodies = self.topology.bodies;
@@ -228,11 +290,13 @@ impl GpuSolver {
                 BufferArg::from_raw_parts(self.velocities.clone(), velocity_len),
                 BufferArg::from_raw_parts(self.anchors.clone(), anchor_len),
                 BufferArg::from_raw_parts(self.effort.clone(), self.count),
+                BufferArg::from_raw_parts(self.sent.clone(), self.count * dofs * 2),
+                BufferArg::from_raw_parts(self.load.clone(), self.count * dofs * LOAD_FLOATS),
                 self.count as u32,
                 bodies,
                 dofs,
-                SUBSTEPS as usize,
-                pd,
+                self.physics.substeps as usize,
+                mode,
             );
         }
     }
@@ -244,6 +308,7 @@ impl GpuSolver {
         self.host_poses = read(&self.poses);
         self.host_velocities = read(&self.velocities);
         self.host_anchors = read(&self.anchors);
+        self.host_load = read(&self.load);
     }
 
     /// Puts environment `env` in `spider`'s pose with `velocities`, its feet
@@ -260,6 +325,9 @@ impl GpuSolver {
         let anchor_len = self.topology.bodies * ANCHOR_FLOATS;
         self.host_anchors[env * anchor_len..(env + 1) * anchor_len].fill(0.0);
         self.upload();
+        // Its servos hold the pose they start in; the others' recent targets are
+        // replaced by their present angles, which only matters for one delay.
+        self.sent = self.client.create_from_slice(f32::as_bytes(&sent_from(&self.host_poses, &self.topology)));
     }
 
     /// Puts environment `env` on terrain number `index` of the stack.
@@ -298,6 +366,32 @@ impl GpuSolver {
     pub fn is_touching(&self, env: usize, body: usize) -> bool {
         self.host_anchors[(env * self.topology.bodies + body) * ANCHOR_FLOATS + 3] > 0.5
     }
+
+    /// How hard joint `joint` of environment `env` worked in the last servo
+    /// step, as last downloaded.
+    pub fn load(&self, env: usize, joint: usize) -> ServoLoad {
+        let l = &self.host_load[(env * self.topology.dofs + joint) * LOAD_FLOATS..];
+        ServoLoad { mean_square: l[kernel::LOAD_SQUARE], peak: l[kernel::LOAD_PEAK], line_use: l[kernel::LOAD_USE] }
+    }
+}
+
+/// How hard one servo worked during one step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServoLoad {
+    /// Mean of the motor torque squared, in (N·m)²: what heats the servo.
+    pub mean_square: f32,
+    /// Largest motor torque, in N·m.
+    pub peak: f32,
+    /// Largest share of the available voltage used, `|τ / τ_stall + ω / ω₀|` over
+    /// the servo's highest duty: at 1 it is on its torque–speed line and has
+    /// nothing left. (Braking a moving joint takes little.)
+    pub line_use: f32,
+}
+
+/// Servo targets that hold every environment's present joint angles, twice
+/// over (for the last two steps).
+fn sent_from(poses: &[f32], topology: &Topology) -> Vec<f32> {
+    poses.chunks(topology.pose_len()).flat_map(|q| q[7..].iter().chain(&q[7..]).copied()).collect()
 }
 
 /// `spider`'s pose as the kernel stores it.

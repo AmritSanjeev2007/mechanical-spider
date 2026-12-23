@@ -141,6 +141,11 @@ pub struct Ball {
     pub ball_mass: MassProperties,
     /// Mass of the stick from the parent to this ball (none on the root).
     pub stick_mass: Option<MassProperties>,
+    /// Radius of the ball for ground contact, if it is not the size the
+    /// constants give its kind of ball.
+    pub radius: Option<f32>,
+    /// Whether the bone to this ball touches the ground and other legs.
+    pub collides: bool,
     frame: Quat,
     position: Vec3,
 }
@@ -152,6 +157,8 @@ impl Ball {
             angles: JointAngles::default(),
             ball_mass,
             stick_mass,
+            radius: None,
+            collides: false,
             frame: Quat::IDENTITY,
             position: Vec3::ZERO,
         }

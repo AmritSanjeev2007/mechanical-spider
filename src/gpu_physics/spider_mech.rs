@@ -7,6 +7,7 @@ use super::ball::{Axis, Ball, Joint};
 use super::constraints::{AngleRange, SwingLimit};
 use super::body::MassProperties;
 use super::constants::{FOOT_RADIUS, HEAD_RADIUS, JOINT_RADIUS};
+use super::physics_params::PhysicsParams;
 
 /// Handle to a ball inside a [`SpiderMech`].
 pub type BallId = NodeId;
@@ -16,6 +17,21 @@ pub type BallId = NodeId;
 pub struct Dof {
     pub ball: BallId,
     pub axis: Axis,
+}
+
+/// What a bone and the ball at its end are made of, for
+/// [`SpiderMech::attach_bone`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bone {
+    /// Mass of the ball.
+    pub ball: MassProperties,
+    /// Mass of the bone itself.
+    pub stick: MassProperties,
+    /// Radius of the ball for ground contact, in m.
+    pub radius: f32,
+    /// Whether the bone touches the ground and other legs (as a capsule of
+    /// [`PhysicsParams::leg_radius`]).
+    pub collides: bool,
 }
 
 /// The spider's body.
@@ -35,19 +51,30 @@ pub struct SpiderMech {
     balls: Arena<Ball>,
     head: BallId,
     dofs: Vec<Dof>,
+    /// Time step, contact springs and so on, suited to this spider's size.
+    pub physics: PhysicsParams,
 }
 
 impl SpiderMech {
     /// A spider that is only a head, at the given pose.
     pub fn new(head_position: Vec3, head_orientation: Quat) -> Self {
+        Self::with_body(head_position, head_orientation, MassProperties::head(), HEAD_RADIUS, PhysicsParams::demo())
+    }
+
+    /// Like [`new`](Self::new), with a head of the given mass and ground
+    /// contact radius, simulated with `physics`.
+    pub fn with_body(head_position: Vec3, head_orientation: Quat, mass: MassProperties, radius: f32, physics: PhysicsParams) -> Self {
         let mut balls = Arena::new();
-        let head = balls.new_node(Ball::new(Joint::root(), MassProperties::head(), None));
+        let mut root = Ball::new(Joint::root(), mass, None);
+        root.radius = Some(radius);
+        let head = balls.new_node(root);
         let mut spider = Self {
             head_position,
             head_orientation: head_orientation.normalize(),
             balls,
             head,
             dofs: Vec::new(),
+            physics,
         };
         spider.update_kinematics();
         spider
@@ -58,7 +85,22 @@ impl SpiderMech {
     /// Adds a ball at the end of a new bone from `parent`. The ball starts at
     /// its rest pose (all angles zero); the stick's mass follows from its length.
     pub fn attach(&mut self, parent: BallId, joint: Joint) -> BallId {
-        let ball = Ball::new(joint, MassProperties::joint(), Some(MassProperties::stick(joint.length)));
+        let mut ball = Ball::new(joint, MassProperties::joint(), Some(MassProperties::stick(joint.length)));
+        // Bones on the head overlap there, so they are left out of the contacts.
+        ball.collides = parent != self.head;
+        self.add(parent, ball)
+    }
+
+    /// Adds a ball at the end of a new bone from `parent`, made of `bone`.
+    pub fn attach_bone(&mut self, parent: BallId, joint: Joint, bone: Bone) -> BallId {
+        let mut ball = Ball::new(joint, bone.ball, Some(bone.stick));
+        ball.radius = Some(bone.radius);
+        ball.collides = bone.collides;
+        self.add(parent, ball)
+    }
+
+    fn add(&mut self, parent: BallId, ball: Ball) -> BallId {
+        let joint = ball.joint;
         let id = parent.append_value(ball, &mut self.balls);
         self.dofs.extend(joint.free_axes().map(|axis| Dof { ball: id, axis }));
         self.update_kinematics();
@@ -89,11 +131,14 @@ impl SpiderMech {
         id.children(&self.balls)
     }
 
-    /// Radius of `id` as a sphere touching the ground: [`HEAD_RADIUS`] for
+    /// Radius of `id` as a sphere touching the ground: its own
+    /// [`radius`](Ball::radius) if it has one, else [`HEAD_RADIUS`] for
     /// the head, [`FOOT_RADIUS`] for a ball with no children, and
     /// [`JOINT_RADIUS`] for every other ball. The display draws these sizes.
     pub fn contact_radius(&self, id: BallId) -> f32 {
-        if id == self.head() {
+        if let Some(radius) = self.ball(id).radius {
+            radius
+        } else if id == self.head() {
             HEAD_RADIUS
         } else if self.children(id).next().is_none() {
             FOOT_RADIUS

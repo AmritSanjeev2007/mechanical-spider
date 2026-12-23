@@ -22,12 +22,9 @@
 
 use cubecl::prelude::*;
 
-use crate::gpu_physics::constants::{
-    BONE_GROUND_SAMPLES, CONTACT_DAMPING, CONTACT_STIFFNESS, FRICTION_DAMPING, FRICTION_STIFFNESS, JOINT_DAMPING, JOINT_LIMIT_DAMPING,
-    JOINT_LIMIT_STIFFNESS, LEG_CONTACT_DAMPING, LEG_CONTACT_STIFFNESS, LEG_RADIUS,
-};
+use crate::gpu_physics::constants::BONE_GROUND_SAMPLES;
 
-use super::topology::{BODY_FLOATS, BODY_INTS, BODY_RADIUS, DOF_FLOATS};
+use super::topology::{BODY_COLLIDES, BODY_FLOATS, BODY_INTS, BODY_PARTS, BODY_RADIUS, DOF_FLOATS, PART_FLOATS};
 
 /// Floats per ball in the anchor buffer: anchor point (3) and a touching flag.
 pub const ANCHOR_FLOATS: usize = 4;
@@ -37,14 +34,45 @@ pub const PARAM_GRAVITY: usize = 0; // 3 floats
 pub const PARAM_FRICTION: usize = 3;
 pub const PARAM_GROUND: usize = 4; // 1.0 = ground on
 pub const PARAM_DT: usize = 5; // length of one sub-step, in s
-pub const PARAM_COUNT: usize = 6;
+pub const PARAM_CONTACT_STIFFNESS: usize = 6; // from here on, see PhysicsParams
+pub const PARAM_CONTACT_DAMPING: usize = 7;
+pub const PARAM_FRICTION_STIFFNESS: usize = 8;
+pub const PARAM_FRICTION_DAMPING: usize = 9;
+pub const PARAM_LEG_RADIUS: usize = 10;
+pub const PARAM_LEG_STIFFNESS: usize = 11;
+pub const PARAM_LEG_DAMPING: usize = 12;
+pub const PARAM_LIMIT_STIFFNESS: usize = 13;
+pub const PARAM_LIMIT_DAMPING: usize = 14;
+pub const PARAM_JOINT_DAMPING: usize = 15;
+pub const PARAM_COUNT: usize = 16;
+
+/// What the commands of a step mean.
+pub const MODE_TORQUE: u32 = 0; // torques, in N·m
+pub const MODE_PD: u32 = 1; // actions in [-1, 1], for a PD controller
+pub const MODE_SERVO: u32 = 2; // target angles in rad, for the servo model
 
 /// Layout of the `control` buffer: the PD controller's gains.
 /// Torque `τ = clamp(K_p (θ* − θ) − K_d θ̇, ±τ_max)`.
+/// In [`MODE_SERVO`] it holds the [`ServoModel`](super::ServoModel) instead,
+/// its gains in the same places.
 pub const CONTROL_KP: usize = 0;
 pub const CONTROL_KD: usize = 1;
 pub const CONTROL_MAX_TORQUE: usize = 2;
-pub const CONTROL_COUNT: usize = 3;
+pub const CONTROL_STALL: usize = 3; // N·m, at the supply voltage
+pub const CONTROL_BACK_EMF: usize = 4; // N·m·s/rad
+pub const CONTROL_MAX_DUTY: usize = 5;
+pub const CONTROL_DEAD_BAND: usize = 6; // rad
+pub const CONTROL_FRICTION: usize = 7; // N·m
+pub const CONTROL_FRICTION_SPEED: usize = 8; // rad/s
+pub const CONTROL_ARMATURE: usize = 9; // kg·m²; 0 without a servo
+pub const CONTROL_DELAY: usize = 10; // sub-steps
+pub const CONTROL_COUNT: usize = 11;
+
+/// Per joint in the `load` buffer, over the last servo step:
+pub const LOAD_SQUARE: usize = 0; // mean of the motor torque squared, (N·m)²
+pub const LOAD_PEAK: usize = 1; // largest motor torque, N·m
+pub const LOAD_USE: usize = 2; // largest share of the available voltage used: how close to the torque–speed line
+pub const LOAD_FLOATS: usize = 3;
 
 /// Layout of the `terrain` header buffer.
 pub const TERRAIN_COLUMNS: usize = 0;
@@ -313,12 +341,16 @@ pub fn ground_probe(header: &[f32], heights: &[f32], offset: usize, centre: &V3,
 /// * `poses[e * (7 + D) ..]`: head position, orientation (x, y, z, w), joint angles;
 /// * `velocities[e * (6 + D) ..]`: head linear and angular velocity, joint rates;
 /// * `anchors[e * B * 4 ..]`: per ball, friction anchor and touching flag;
-/// * `commands[e * D ..]`: per joint, a torque in N·m, or with `pd` an
+/// * `commands[e * D ..]`: per joint, what `mode` says: a torque in N·m, an
 ///   action in `[-1, 1]` that a PD controller turns into a torque at every
-///   sub-step (see [`CONTROL_KP`]);
+///   sub-step (see [`CONTROL_KP`]), or a target angle for the servo model;
+/// * `sent[e * 2D ..]`: the target angles of the last two servo steps, newest
+///   first, for the servos' delay;
 /// * `terrain_index[e]`: which terrain of `heights` the environment stands on;
-/// * `effort[e]`: written with `pd`: the mean of `(τ / τ_max)²` over joints
-///   and sub-steps, for the effort penalty.
+/// * `effort[e]`: the mean of `(τ / τ_max)²` over joints and sub-steps, for
+///   the effort penalty (0 when the commands are torques);
+/// * `load[e * D * 3 ..]`: written with servos: how hard each worked, see
+///   [`LOAD_SQUARE`].
 #[cube(launch)]
 #[allow(clippy::too_many_arguments)]
 pub fn step_kernel(
@@ -334,11 +366,13 @@ pub fn step_kernel(
     velocities: &mut [f32],
     anchors: &mut [f32],
     effort: &mut [f32],
+    sent: &mut [f32],
+    load: &mut [f32],
     count: u32,
     #[comptime] bodies: usize,
     #[comptime] dofs: usize,
     #[comptime] substeps: usize,
-    #[comptime] pd: bool,
+    #[comptime] mode: u32,
 ) {
     let env = ABSOLUTE_POS;
     if env < count as usize {
@@ -372,6 +406,16 @@ pub fn step_kernel(
         let kd = control[CONTROL_KD];
         let max_torque = control[CONTROL_MAX_TORQUE];
         let mut effort_sum = 0.0f32;
+        let contact_stiffness = params[PARAM_CONTACT_STIFFNESS];
+        let contact_damping = params[PARAM_CONTACT_DAMPING];
+        let friction_stiffness = params[PARAM_FRICTION_STIFFNESS];
+        let friction_damping = params[PARAM_FRICTION_DAMPING];
+        let leg_radius = params[PARAM_LEG_RADIUS];
+        if mode == MODE_SERVO {
+            for i in 0..dofs * LOAD_FLOATS {
+                load[env * dofs * LOAD_FLOATS + i] = 0.0;
+            }
+        }
 
         // Scratch space, reused every sub-step.
         let mut frame = Array::<f32>::new(bodies * 4);
@@ -394,7 +438,7 @@ pub fn step_kernel(
         let mut col_ang = Array::<f32>::new((6 + dofs) * 3);
         let mut col_iang = Array::<f32>::new((6 + dofs) * 3);
 
-        for _ in 0..substeps {
+        for substep in 0..substeps {
             // -- 1. Forward kinematics --------------------------------------
             for i in 0..3 {
                 position[i] = q[i];
@@ -478,7 +522,7 @@ pub fn step_kernel(
                         anchor[a + 3] = 0.0;
                     } else {
                         let sinking = -v_dot(&velocity, &normal);
-                        let push = f32::max(CONTACT_STIFFNESS * depth + CONTACT_DAMPING * sinking, 0.0);
+                        let push = f32::max(contact_stiffness * depth + contact_damping * sinking, 0.0);
                         if anchor[a + 3] < 0.5 {
                             v_store(&mut anchor, a, &surface);
                             anchor[a + 3] = 1.0;
@@ -487,14 +531,14 @@ pub fn step_kernel(
                         let slide = v_sub(&offset, &v_scale(&normal, v_dot(&offset, &normal)));
                         let slide_speed = v_sub(&velocity, &v_scale(&normal, v_dot(&velocity, &normal)));
                         let mut grip =
-                            v_sub(&v_scale(&slide, -FRICTION_STIFFNESS), &v_scale(&slide_speed, FRICTION_DAMPING));
+                            v_sub(&v_scale(&slide, -friction_stiffness), &v_scale(&slide_speed, friction_damping));
                         let limit = friction * push;
                         let length = f32::sqrt(v_dot(&grip, &grip));
                         if length > limit {
                             let capped = v_scale(&grip, limit / length);
                             v_set(&mut grip, &capped);
                             // Slipping: the anchor follows, so the spring holds at the limit.
-                            v_store(&mut anchor, a, &v_add(&surface, &v_scale(&grip, 1.0 / FRICTION_STIFFNESS)));
+                            v_store(&mut anchor, a, &v_add(&surface, &v_scale(&grip, 1.0 / friction_stiffness)));
                         }
                         let total = v_add(&grip, &v_scale(&normal, push));
                         v_set(&mut force, &total);
@@ -504,13 +548,13 @@ pub fn step_kernel(
             }
 
             // -- 3b. Contact between the legs ---------------------------------
-            // Every bone not attached to the head is a capsule from its parent ball to its ball.
+            // Every bone that collides is a capsule from its parent ball to its ball.
             for b1 in 1..bodies {
                 let pa = topo_u[b1 * BODY_INTS] as usize;
-                if pa != 0usize {
+                if topo_u[b1 * BODY_INTS + BODY_COLLIDES] != 0 {
                     for b2 in b1 + 1..bodies {
                         let pb = topo_u[b2 * BODY_INTS] as usize;
-                        if pb != 0usize && pa != b2 && pb != b1 && pa != pb {
+                        if topo_u[b2 * BODY_INTS + BODY_COLLIDES] != 0 && pa != b2 && pb != b1 && pa != pb {
                             let p1 = v_load(&position, pa * 3);
                             let q1 = v_load(&position, b1 * 3);
                             let p2 = v_load(&position, pb * 3);
@@ -520,14 +564,14 @@ pub fn step_kernel(
                             let c2 = v_add(&p2, &v_scale(&v_sub(&q2, &p2), t));
                             let gap = v_sub(&c1, &c2);
                             let distance = f32::sqrt(v_dot(&gap, &gap));
-                            if distance < 2.0 * LEG_RADIUS && distance > 1e-6 {
+                            if distance < 2.0 * leg_radius && distance > 1e-6 {
                                 let normal = v_scale(&gap, 1.0 / distance);
                                 // A bone's origin is its parent ball, so this is the velocity of c on it.
                                 let v1 = v_add(&v_load(&origin_velocity, b1 * 3), &v_cross(&v_load(&omega, b1 * 3), &v_sub(&c1, &p1)));
                                 let v2 = v_add(&v_load(&origin_velocity, b2 * 3), &v_cross(&v_load(&omega, b2 * 3), &v_sub(&c2, &p2)));
                                 let closing = -v_dot(&normal, &v_sub(&v1, &v2));
                                 let push = f32::max(
-                                    LEG_CONTACT_STIFFNESS * (2.0 * LEG_RADIUS - distance) + LEG_CONTACT_DAMPING * closing,
+                                    params[PARAM_LEG_STIFFNESS] * (2.0 * leg_radius - distance) + params[PARAM_LEG_DAMPING] * closing,
                                     0.0,
                                 );
                                 let force = v_scale(&normal, push);
@@ -546,18 +590,18 @@ pub fn step_kernel(
             }
 
             // -- 3c. Leg bones on the ground -----------------------------------
-            // Each bone not attached to the head is a capsule, probed at evenly spaced points.
+            // Each bone that collides is a capsule, probed at evenly spaced points.
             if ground_on {
                 for b in 1..bodies {
                     let pa = topo_u[b * BODY_INTS] as usize;
-                    if pa != 0usize {
+                    if topo_u[b * BODY_INTS + BODY_COLLIDES] != 0 {
                         let start = v_load(&position, pa * 3);
                         let end = v_load(&position, b * 3);
                         for j in 0..BONE_GROUND_SAMPLES {
                             let s = (j + 1) as f32 / (BONE_GROUND_SAMPLES + 1) as f32;
                             let point = v_add(&start, &v_scale(&v_sub(&end, &start), s));
                             let (depth, normal, _touch) =
-                                ground_probe(terrain_header, heights, terrain_offset, &point, LEG_RADIUS);
+                                ground_probe(terrain_header, heights, terrain_offset, &point, leg_radius);
                             if depth > 0.0 {
                                 // A bone's origin is its parent ball.
                                 let velocity = v_add(
@@ -565,12 +609,12 @@ pub fn step_kernel(
                                     &v_cross(&v_load(&omega, b * 3), &v_sub(&point, &start)),
                                 );
                                 let push = f32::max(
-                                    CONTACT_STIFFNESS * depth - CONTACT_DAMPING * v_dot(&velocity, &normal),
+                                    contact_stiffness * depth - contact_damping * v_dot(&velocity, &normal),
                                     0.0,
                                 );
                                 // Friction: a damper along the surface, capped by Coulomb's limit.
                                 let slide_speed = v_sub(&velocity, &v_scale(&normal, v_dot(&velocity, &normal)));
-                                let mut grip = v_scale(&slide_speed, -FRICTION_DAMPING);
+                                let mut grip = v_scale(&slide_speed, -friction_damping);
                                 let limit = friction * push;
                                 let length = f32::sqrt(v_dot(&grip, &grip));
                                 if length > limit {
@@ -604,17 +648,46 @@ pub fn step_kernel(
                 let overshoot = angle - f32::clamp(angle, low, high);
                 let mut limit = 0.0;
                 if overshoot != 0.0 {
-                    limit = -JOINT_LIMIT_STIFFNESS * overshoot - JOINT_LIMIT_DAMPING * rate;
+                    limit = -params[PARAM_LIMIT_STIFFNESS] * overshoot - params[PARAM_LIMIT_DAMPING] * rate;
                 }
                 let mut command = commands[env * dofs + k];
-                if pd {
+                if mode == MODE_PD {
                     // Action -> target angle across the joint's range -> PD torque.
                     let target = 0.5 * (low + high) + command * 0.5 * (high - low);
                     let torque = f32::clamp(kp * (target - angle) - kd * rate, -max_torque, max_torque);
                     effort_sum += (torque / max_torque) * (torque / max_torque);
                     command = torque;
                 }
-                rhs[6 + k] = command - JOINT_DAMPING * rate + limit;
+                if mode == MODE_SERVO {
+                    // The target sent `delay` sub-steps ago (at most two steps).
+                    let delay = control[CONTROL_DELAY];
+                    let now = substep as f32;
+                    if now < delay {
+                        command = sent[env * dofs * 2 + k];
+                    }
+                    if now + (substeps as f32) < delay {
+                        command = sent[env * dofs * 2 + dofs + k];
+                    }
+                    let mut error = command - angle;
+                    if f32::abs(error) < control[CONTROL_DEAD_BAND] {
+                        error = 0.0;
+                    }
+                    let most = control[CONTROL_MAX_DUTY];
+                    let duty = f32::clamp(kp * error - kd * rate, -most, most);
+                    let stall = control[CONTROL_STALL];
+                    let motor = stall * duty - control[CONTROL_BACK_EMF] * rate;
+                    let friction_share = f32::clamp(rate / control[CONTROL_FRICTION_SPEED], -1.0, 1.0);
+                    command = motor - control[CONTROL_FRICTION] * friction_share;
+
+                    effort_sum += (motor / max_torque) * (motor / max_torque);
+                    let l = (env * dofs + k) * LOAD_FLOATS;
+                    load[l + LOAD_SQUARE] += motor * motor / (substeps as f32);
+                    load[l + LOAD_PEAK] = f32::max(load[l + LOAD_PEAK], f32::abs(motor));
+                    load[l + LOAD_USE] = f32::max(load[l + LOAD_USE], f32::abs(duty) / most);
+                    // The rotor, seen through the gears.
+                    mass[(6 + k) * nv + 6 + k] = control[CONTROL_ARMATURE];
+                }
+                rhs[6 + k] = command - params[PARAM_JOINT_DAMPING] * rate + limit;
             }
 
             for b in 0..bodies {
@@ -658,16 +731,12 @@ pub fn step_kernel(
 
                 // Two parts: the ball itself, and the stick from its parent (none for the head).
                 for part in 0..2 {
-                    let at = b * BODY_FLOATS + 5 + part * 4;
+                    let at = b * BODY_FLOATS + BODY_PARTS + part * PART_FLOATS;
                     let m = topo_f[at];
                     if m > 0.0 {
                         let diagonal = v3(topo_f[at + 1], topo_f[at + 2], topo_f[at + 3]);
-                        let mut center = v_copy(&p);
-                        if part == 1 {
-                            let parent = topo_u[b * BODY_INTS] as usize;
-                            let mid = v_scale(&v_add(&p, &v_load(&position, parent * 3)), 0.5);
-                            v_set(&mut center, &mid);
-                        }
+                        let offset = v3(topo_f[at + 4], topo_f[at + 5], topo_f[at + 6]);
+                        let center = v_add(&p, &q_rotate(&f, &offset));
 
                         for a in 0..columns {
                             let ax = v_load(&col_axis, a * 3);
@@ -748,6 +817,12 @@ pub fn step_kernel(
 
         // -- Store ------------------------------------------------------------
         effort[env] = effort_sum / ((substeps * dofs) as f32);
+        if mode == MODE_SERVO {
+            for k in 0..dofs {
+                sent[env * dofs * 2 + dofs + k] = sent[env * dofs * 2 + k];
+                sent[env * dofs * 2 + k] = commands[env * dofs + k];
+            }
+        }
         for i in 0..pose_len {
             poses[env * pose_len + i] = q[i];
         }

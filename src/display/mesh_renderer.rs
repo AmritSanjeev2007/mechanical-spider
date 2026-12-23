@@ -184,6 +184,24 @@ impl MeshRenderer {
         }
     }
 
+    /// Draws loose sticks: `(start, end, radius, colour)` each.
+    pub fn draw_sticks(&mut self, gl: &glow::Context, sticks: &[(Vec3, Vec3, f32, [f32; 3])], lighting: &MeshLighting) {
+        self.stick_instances.clear();
+        for (start, end, radius, color) in sticks {
+            self.stick_instances.extend_from_slice(&[start.x, start.y, start.z, *radius]);
+            self.stick_instances.extend_from_slice(&end.to_array());
+            self.stick_instances.extend_from_slice(color);
+        }
+        let count = sticks.len() as i32;
+        unsafe {
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_mask(true);
+            draw_shape(gl, self.stick_program, &self.stick_uniforms, &self.cylinder, &self.stick_instances, count, lighting);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+        }
+    }
+
     fn build_instances(&mut self, mesh: &SpiderMech, style: &MeshStyle) {
         self.ball_instances.clear();
         self.stick_instances.clear();

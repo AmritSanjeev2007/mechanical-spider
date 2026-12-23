@@ -33,10 +33,12 @@ use super::skybox::Skybox;
 use super::terrain_renderer::TerrainRenderer;
 use super::drive_view::DriveView;
 use super::training_view::TrainingView;
+use super::walk_view::{self, Recording, WalkView};
 use crate::gpu_physics::GpuSolver;
 use crate::gpu_physics::SpiderMech;
 use crate::terrain::{HeightField, Terrain};
 use crate::training::{Driver, TrainingRun};
+use crate::walking::WalkSimulation;
 
 const TITLE: &str = "Mechanical Spider";
 const INITIAL_SIZE: (u32, u32) = (1280, 720);
@@ -67,6 +69,17 @@ pub fn run_drive(driver: Driver) -> Result<(), Box<dyn Error>> {
     run_app(App { terrain: Some(terrain), drive: Some(driver), ..App::default() })
 }
 
+/// Opens the window with the real robot of `simulation` on `terrain`, walked
+/// with WASD and turned with Q and E, or following a script while `recording`.
+pub fn run_walk(simulation: WalkSimulation, terrain: HeightField, recording: Option<Recording>) -> Result<(), Box<dyn Error>> {
+    if let Some(recording) = &recording {
+        std::fs::create_dir_all(&recording.folder)?;
+    }
+    let mut view = WalkView::new(simulation, terrain.clone());
+    view.recording = recording;
+    run_app(App { terrain: Some(terrain), walk: Some(view), ..App::default() })
+}
+
 fn run_app(mut app: App) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -87,6 +100,8 @@ struct App {
     training: Option<TrainingRun>,
     /// Handed to the display when the window opens, in drive mode.
     drive: Option<Driver>,
+    /// Handed to the display when the window opens, in walk mode.
+    walk: Option<WalkView>,
 }
 
 /// Everything that only exists while the window is open.
@@ -127,6 +142,8 @@ struct Display {
     training_clock: Instant,
     /// In drive mode: the hand-steered spider.
     drive: Option<DriveView>,
+    /// In walk mode: the real robot and its walking controller.
+    walk: Option<WalkView>,
 }
 
 impl ApplicationHandler for App {
@@ -137,7 +154,8 @@ impl ApplicationHandler for App {
         let terrain = self.terrain.take().expect("the terrain is handed over once, when the window opens");
         let training = self.training.take();
         let drive = self.drive.take();
-        match Display::new(event_loop, terrain, training, drive) {
+        let walk = self.walk.take();
+        match Display::new(event_loop, terrain, training, drive, walk) {
             Ok(display) => self.display = Some(display),
             Err(err) => {
                 self.error = Some(err.to_string());
@@ -165,7 +183,13 @@ impl ApplicationHandler for App {
                     display.surface.resize(&display.context, w, h);
                 }
             }
-            WindowEvent::RedrawRequested => display.render_frame(),
+            WindowEvent::RedrawRequested => {
+                display.render_frame();
+                if display.recording_finished() {
+                    event_loop.exit();
+                    return;
+                }
+            }
             _ => {}
         }
 
@@ -202,6 +226,7 @@ impl Display {
         terrain: HeightField,
         training: Option<TrainingRun>,
         drive: Option<Driver>,
+        walk: Option<WalkView>,
     ) -> Result<Self, Box<dyn Error>> {
         let window_attributes = WindowAttributes::default()
             .with_title(TITLE)
@@ -268,6 +293,14 @@ impl Display {
         let renderer = imgui_glow_renderer::AutoRenderer::new(gl, &mut imgui)
             .map_err(|e| format!("failed to create ImGui renderer: {e}"))?;
 
+        let mut camera = OrbitCamera::default();
+        if walk.is_some() {
+            // The robot is 0.4 m long and walks along +X: see it from its front left, close by.
+            camera.distance = walk_view::CAMERA_DISTANCE;
+            camera.rotate_world_z(125f32.to_radians());
+            camera.rotate_local_x(-15f32.to_radians());
+        }
+
         Ok(Self {
             skybox,
             grid,
@@ -279,7 +312,7 @@ impl Display {
             surface,
             context,
             window,
-            camera: OrbitCamera::default(),
+            camera,
             input: CameraInput::new(),
             last_frame: Instant::now(),
             demo: DemoSpider::new(&terrain),
@@ -293,6 +326,7 @@ impl Display {
             training: training.map(TrainingView::new),
             training_clock: Instant::now(),
             drive: drive.map(DriveView::new),
+            walk,
         })
     }
 
@@ -342,6 +376,14 @@ impl Display {
             }
         }
 
+        if let Some(view) = self.walk.as_mut() {
+            let axis = |plus, minus| f32::from(self.input.is_held(plus)) - f32::from(self.input.is_held(minus));
+            view.update(dt, [axis(KeyCode::KeyW, KeyCode::KeyS), axis(KeyCode::KeyA, KeyCode::KeyD), axis(KeyCode::KeyQ, KeyCode::KeyE)]);
+            if view.follow {
+                self.camera.target = view.robot.head_position() - glam::Vec3::Z * 0.05;
+            }
+        }
+
         let gl = self.renderer.gl_context().clone();
         if let (Some(level), Some(view)) = (new_level, &self.training) {
             // The winner walked on another curriculum level: show its terrain.
@@ -384,6 +426,18 @@ impl Display {
             self.mesh_renderer.draw(&gl, &view.spider, &self.mesh_style, &lighting);
             let target = view.driver.target() + glam::Vec3::Z * 0.15;
             self.mesh_renderer.draw_balls(&gl, &[(target, 0.15, [0.2, 0.9, 0.3])], &lighting);
+        } else if let Some(view) = &self.walk {
+            self.mesh_renderer.draw(&gl, &view.robot, &view.style, &lighting);
+            let color = view.style.root_color;
+            let mut sticks: Vec<_> = view.body_outline().into_iter().map(|(a, b)| (a, b, 0.010, color)).collect();
+            if self.terrain_renderer.visible {
+                sticks.extend(view.ground_lines().into_iter().map(|(a, b)| (a, b, 0.0012, [0.75, 0.70, 0.62])));
+            }
+            self.mesh_renderer.draw_sticks(&gl, &sticks, &lighting);
+            if view.recording.is_some() {
+                self.record_frame(&gl, size.width, size.height);
+                return;
+            }
         } else if let Some(demo) = &self.gpu_demo {
             // The GPU spiders replace the demo spider.
             let gpu_style = gpu_demo::gpu_style(&self.mesh_style);
@@ -397,17 +451,23 @@ impl Display {
         // 3. UI on top.
         let ui = self.imgui.frame();
         draw_camera_panel(ui, &mut self.camera, &mut self.skybox, &mut self.grid, self.input.current_drag());
-        let reset = draw_mesh_panel(
-            ui,
-            &mut self.show_mesh,
-            &mut self.terrain_renderer.visible,
-            &mut self.simulate,
-            &mut self.mesh_style,
-        );
+        // The mesh panel's sizes and ragdoll belong to the demo spider.
+        let reset = self.walk.is_none()
+            && draw_mesh_panel(
+                ui,
+                &mut self.show_mesh,
+                &mut self.terrain_renderer.visible,
+                &mut self.simulate,
+                &mut self.mesh_style,
+            );
         if reset {
             self.demo = DemoSpider::new(&self.terrain);
         }
         let gpu_action = match (self.training.as_mut(), self.drive.as_mut()) {
+            _ if self.walk.is_some() => {
+                self.walk.as_mut().expect("just checked").draw_panel(ui, GUI_SCALE);
+                GpuAction::None
+            }
             (Some(view), _) => {
                 view.draw_panel(ui, GUI_SCALE);
                 GpuAction::None
@@ -459,6 +519,40 @@ impl Display {
         if let Err(err) = self.surface.swap_buffers(&self.context) {
             eprintln!("swap_buffers failed: {err}");
         }
+    }
+}
+
+impl Display {
+    /// Saves the scene just drawn (without panels) as the recording's next frame.
+    fn record_frame(&mut self, gl: &glow::Context, width: u32, height: u32) {
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        unsafe {
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(&mut pixels),
+            );
+        }
+        let Some(recording) = self.walk.as_mut().and_then(|view| view.recording.as_mut()) else { return };
+        let mut image = image::RgbaImage::from_raw(width, height, pixels).expect("one byte per channel");
+        image::imageops::flip_vertical_in_place(&mut image); // OpenGL's first row is the bottom one
+        let path = recording.folder.join(format!("frame_{:05}.png", recording.frame));
+        if let Err(err) = image::DynamicImage::ImageRgba8(image).to_rgb8().save(&path) {
+            eprintln!("could not write {}: {err}", path.display());
+        }
+        recording.frame += 1;
+        if let Err(err) = self.surface.swap_buffers(&self.context) {
+            eprintln!("swap_buffers failed: {err}");
+        }
+    }
+
+    fn recording_finished(&self) -> bool {
+        self.walk.as_ref().and_then(|view| view.recording.as_ref()).is_some_and(|r| r.frame >= r.frames)
     }
 }
 

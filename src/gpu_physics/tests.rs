@@ -97,9 +97,9 @@ fn mass_parts(spider: &SpiderMech) -> Vec<(BallId, Vec3, Quat, MassProperties)> 
     let mut parts = Vec::new();
     for id in spider.ids() {
         let ball = spider.ball(id);
-        parts.push((id, ball.position(), ball.frame(), ball.ball_mass));
-        if let (Some(stick), Some(parent)) = (ball.stick_mass, spider.parent(id)) {
-            parts.push((id, 0.5 * (ball.position() + spider.ball(parent).position()), ball.frame(), stick));
+        parts.push((id, ball.position() + ball.frame() * ball.ball_mass.offset, ball.frame(), ball.ball_mass));
+        if let Some(stick) = ball.stick_mass {
+            parts.push((id, ball.position() + ball.frame() * stick.offset, ball.frame(), stick));
         }
     }
     parts

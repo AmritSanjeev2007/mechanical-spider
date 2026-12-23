@@ -14,28 +14,31 @@ pub struct MassProperties {
     pub mass: f32,
     /// Inertia tensor about the centre of mass, in the part's local frame, in kg·m².
     pub local_inertia: Mat3,
+    /// Centre of mass, from the ball the part belongs to, in the bone's frame
+    /// (+Y along the bone, towards the ball), in m.
+    pub offset: Vec3,
 }
 
 impl MassProperties {
     /// A point mass: no rotational inertia.
     pub fn point(mass: f32) -> Self {
-        Self { mass, local_inertia: Mat3::ZERO }
+        Self { mass, local_inertia: Mat3::ZERO, offset: Vec3::ZERO }
     }
 
     /// A solid sphere of uniform density: `I = 2/5 m r²` about every axis.
     pub fn sphere(mass: f32, radius: f32) -> Self {
         let i = 2.0 / 5.0 * mass * radius * radius;
-        Self { mass, local_inertia: Mat3::from_diagonal(Vec3::splat(i)) }
+        Self { mass, local_inertia: Mat3::from_diagonal(Vec3::splat(i)), offset: Vec3::ZERO }
     }
 
-    /// A solid cylinder (rod) of uniform density along local +Y.
+    /// A solid cylinder (rod) of uniform density along local +Y, ending at its ball.
     ///
     /// * about its own axis (Y): `I = 1/2 m r²`
     /// * about the two axes across it (X and Z): `I = 1/12 m (3 r² + L²)`
     pub fn rod(mass: f32, radius: f32, length: f32) -> Self {
         let along = 0.5 * mass * radius * radius;
         let across = mass * (3.0 * radius * radius + length * length) / 12.0;
-        Self { mass, local_inertia: Mat3::from_diagonal(Vec3::new(across, along, across)) }
+        Self { mass, local_inertia: Mat3::from_diagonal(Vec3::new(across, along, across)), offset: Vec3::NEG_Y * 0.5 * length }
     }
 
     /// The head, from the constants.

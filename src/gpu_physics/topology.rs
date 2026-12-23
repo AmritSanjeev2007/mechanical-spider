@@ -12,10 +12,13 @@
 //!
 //! | buffer   | range                     | per entry                                                     |
 //! |----------|---------------------------|---------------------------------------------------------------|
-//! | `floats` | `0 .. B * BODY_FLOATS`    | rest rotation (x, y, z, w), bone length, ball mass, ball inertia diagonal (3), stick mass, stick inertia diagonal (3), ground contact radius |
+//! | `floats` | `0 .. B * BODY_FLOATS`    | rest rotation (x, y, z, w), bone length, two mass parts (the ball, then the stick), ground contact radius |
 //! | `floats` | then `D * DOF_FLOATS`     | lower and upper angle limit                                   |
-//! | `ints`   | `0 .. B * BODY_INTS`      | parent body, first degree of freedom, number of them          |
+//! | `ints`   | `0 .. B * BODY_INTS`      | parent body, first degree of freedom, number of them, whether its bone collides |
 //! | `ints`   | then `D`                  | axis of the degree of freedom: 0 = X, 1 = Y, 2 = Z            |
+//!
+//! A mass part is a mass, an inertia diagonal (3) and the centre of mass from
+//! the ball, in the bone's frame (3).
 //!
 //! Body 0 is the head. Inertias are stored as diagonals because every mass in
 //! the spider (sphere, point, rod along its local Y) is diagonal in its own
@@ -28,13 +31,19 @@ use glam::Mat3;
 use crate::gpu_physics::{Axis, BallId, MassProperties, SpiderMech};
 
 /// Floats per body in [`Topology::floats`].
-pub const BODY_FLOATS: usize = 14;
+pub const BODY_FLOATS: usize = 20;
+/// Where a body's two mass parts start among its floats.
+pub const BODY_PARTS: usize = 5;
+/// Floats per mass part: mass, inertia diagonal (3), centre of mass (3).
+pub const PART_FLOATS: usize = 7;
 /// Where a body's ground contact radius ([`SpiderMech::contact_radius`]) sits among its floats.
-pub const BODY_RADIUS: usize = 13;
+pub const BODY_RADIUS: usize = BODY_PARTS + 2 * PART_FLOATS;
 /// Floats per degree of freedom, after the bodies.
 pub const DOF_FLOATS: usize = 2;
 /// Ints per body in [`Topology::ints`].
-pub const BODY_INTS: usize = 3;
+pub const BODY_INTS: usize = 4;
+/// Where the flag for a bone that touches things sits among a body's ints.
+pub const BODY_COLLIDES: usize = 3;
 
 /// The spider's shape as flat arrays. See the module docs for the layout.
 #[derive(Debug, Clone)]
@@ -67,17 +76,18 @@ impl Topology {
             let stick = ball.stick_mass.unwrap_or(MassProperties::point(0.0));
             floats.extend(ball.joint.rest.to_array());
             floats.push(ball.joint.length);
-            floats.push(ball.ball_mass.mass);
-            floats.extend(diagonal(&ball.ball_mass.local_inertia));
-            floats.push(stick.mass);
-            floats.extend(diagonal(&stick.local_inertia));
+            for part in [ball.ball_mass, stick] {
+                floats.push(part.mass);
+                floats.extend(diagonal(&part.local_inertia));
+                floats.extend(part.offset.to_array());
+            }
             floats.push(spider.contact_radius(id));
 
             // This body's degrees of freedom must be consecutive in the dof list.
             let own: Vec<usize> = dofs.iter().enumerate().filter(|(_, d)| d.ball == id).map(|(i, _)| i).collect();
             let first = own.first().copied().unwrap_or(0);
             assert!(own.iter().enumerate().all(|(k, &i)| i == first + k), "a ball's degrees of freedom are consecutive");
-            ints.extend([parent.unwrap_or(0) as u32, first as u32, own.len() as u32]);
+            ints.extend([parent.unwrap_or(0) as u32, first as u32, own.len() as u32, ball.collides as u32]);
         }
 
         for dof in dofs {
