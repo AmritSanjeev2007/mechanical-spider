@@ -195,7 +195,7 @@ pub(crate) fn mean_actions(
     device: &Device,
 ) -> Tensor<2> {
     let n = levels.len();
-    let body = Tensor::<2>::from_data(TensorData::new(normalizer.apply(body), [n, OBSERVATION]), device);
+    let body = Tensor::<2>::from_data(TensorData::new(normalizer.apply(body), [n, body.len() / levels.len()]), device);
     let poses = Tensor::<2>::from_data(TensorData::new(scan_poses.to_vec(), [n, SCAN_POSE]), device);
     let levels = Tensor::<1>::from_data(TensorData::new(levels.to_vec(), [n]), device);
     actor.forward(body, scan.sample(poses, levels, device))

@@ -18,7 +18,7 @@ fn main() {
         return;
     }
     if let Some(at) = args.iter().position(|a| a == "--evaluate") {
-        evaluate(args.get(at + 1).filter(|a| !a.starts_with("--")), number(&args, "--each").map_or(8, |n| n as usize));
+        evaluate(args.get(at + 1).filter(|a| !a.starts_with("--")), number(&args, "--each").map_or(8, |n| n as usize), number(&args, "--seed").map_or(0, |n| n as u64));
         return;
     }
 
@@ -73,9 +73,10 @@ fn train(args: &[String]) {
     }
 }
 
-/// `--evaluate [policy.bpk] [--each N]`: compares that planner with the plain
-/// walking code on ground neither has seen, N robots per kind and level.
-fn evaluate(policy: Option<&String>, each: usize) {
+/// `--evaluate [policy.bpk] [--each N] [--seed S]`: compares that planner with
+/// the plain walking code on ground neither has seen, N robots per kind and
+/// level. Another seed gives other ground.
+fn evaluate(policy: Option<&String>, each: usize, seed: u64) {
     use training::evaluate::{evaluate, Decider};
     let design = load_design();
     let mut deciders =
@@ -88,7 +89,7 @@ fn evaluate(policy: Option<&String>, each: usize) {
         deciders.push((policy, network));
     }
     for (name, decider) in &deciders {
-        evaluate(&design, decider, training::PlannerConfig::default(), each, 0).print(name);
+        evaluate(&design, decider, training::PlannerConfig::default(), each, seed).print(name);
     }
 }
 

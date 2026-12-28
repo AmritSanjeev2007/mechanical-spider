@@ -162,3 +162,23 @@ impl Evaluation {
         println!();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::training::{TrainConfig, Trainer};
+
+    #[test]
+    fn a_saved_planner_can_be_evaluated() {
+        let design = RobotDesign::bundled();
+        let config = PlannerConfig { levels: 1, max_steps: 3, ..PlannerConfig::default() };
+        let settings = TrainConfig { environments: 5, horizon: 2, epochs: 1, minibatches: 1, ..planner::train_config() };
+        let trainer = Trainer::for_planner(settings, config.clone(), design.clone(), planner::terrains(1, 2.4, 0.01, 1));
+        let directory = std::env::temp_dir().join(format!("spider_mech_evaluate_{}", std::process::id()));
+        let decider = Decider::load(&trainer.save_policy(&directory, 1).unwrap()).unwrap();
+        // The weights are read from the file when they are first used, so it goes last.
+        let result = evaluate(&design, &decider, config, 2, 0);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(result.scores.iter().all(|s| s.robots == 2 && s.mean_return.is_finite()));
+    }
+}
