@@ -13,7 +13,7 @@ use crate::robot::RobotDesign;
 
 use super::drive::mean_actions;
 use super::env_kernel::{FINISHED_FLAG, FINISHED_FLOATS, FINISHED_OUTCOME, FINISHED_RETURN, FINISHED_STEPS};
-use super::environment::Environment;
+use super::environment::{Environment, Observation};
 use super::model::{Actor, ModelConfig};
 use super::planner::{self, walk_to_target, PlannerConfig, PlannerEnvironment, KINDS, MAP_SIDE};
 use super::planner_kernel::{ACTIONS, PLANNER_OBSERVATION, PLANNER_STATE, PS_STEPS_TAKEN, PS_TERMS, TERMS, TERM_NAMES};
@@ -42,6 +42,18 @@ impl Decider {
         let text = std::fs::read_to_string(&saved).map_err(|e| format!("could not read {}: {e}", saved.display()))?;
         let normalizer = serde_json::from_str(&text).map_err(|e| format!("could not read {}: {e}", saved.display()))?;
         Ok(Self::Network { actor: Box::new(actor), normalizer })
+    }
+
+    /// Every robot's outputs, `ACTIONS` each. `map` is of the terrains they stand on.
+    pub fn decide(&self, observation: &Observation, map: &HeightScan, device: &Device) -> Vec<f32> {
+        match self {
+            Self::Plain { ripple } => observation.body.chunks(PLANNER_OBSERVATION).flat_map(|o| walk_to_target(o, *ripple)).collect(),
+            Self::Network { actor, normalizer } => {
+                let on: Vec<f32> = observation.terrain_index.iter().map(|&t| t as f32).collect();
+                let means = mean_actions(actor, map, normalizer, &observation.body, &observation.scan_poses, &on, device);
+                means.into_data().try_into_vec::<f32>().unwrap().iter().map(|a| a.clamp(-1.0, 1.0)).collect()
+            }
+        }
     }
 }
 
@@ -80,19 +92,7 @@ pub fn evaluate(design: &RobotDesign, decider: &Decider, config: PlannerConfig, 
     let mut observation = environment.observe();
     let ground: Vec<usize> = observation.terrain_index.iter().map(|&t| t as usize).collect();
     for _ in 0..steps {
-        let actions: Vec<f32> = match decider {
-            Decider::Plain { ripple } => observation.body.chunks(PLANNER_OBSERVATION).flat_map(|o| walk_to_target(o, *ripple)).collect(),
-            Decider::Network { actor, normalizer } => {
-                let on: Vec<f32> = observation.terrain_index.iter().map(|&t| t as f32).collect();
-                mean_actions(actor, &map, normalizer, &observation.body, &observation.scan_poses, &on, &device)
-                    .into_data()
-                    .try_into_vec::<f32>()
-                    .unwrap()
-                    .iter()
-                    .map(|a| a.clamp(-1.0, 1.0))
-                    .collect()
-            }
-        };
+        let actions = decider.decide(&observation, &map, &device);
         let result = environment.step(&actions);
         for (o, f) in outcome.iter_mut().zip(result.finished.chunks(FINISHED_FLOATS)) {
             if o.is_none() && f[FINISHED_FLAG] > 0.5 {

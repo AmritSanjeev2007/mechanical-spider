@@ -10,6 +10,7 @@ cargo run --release -- --train              trains the robot's planner network a
 cargo run --release -- --train --headless   the same without a window
 cargo run --release -- --evaluate runs/<run>/policies/<policy>.bpk
                                             compares a trained planner with the plain walking code
+cargo run --release --bin watch             watch the last trained planner walk from target to target
 cargo run --release                         the viewer, with the original demo spider
 cargo run --release -- --train --demo       trains the demo spider's end-to-end policy
 cargo run --release --bin drive             drives the last policy trained that way
@@ -33,6 +34,10 @@ steps, gaps, blocks and slopes, each in eight levels. Everything is in `src/trai
 The first minute or two go into compiling the GPU programs. `--envs N` sets how many robots train at
 once (2048), `--iterations N` ends the run. Each round's winner and policy are saved in
 `runs/<run>/`.
+
+`watch` takes `--ground bumps|steps|gaps|blocks|slope`, `--level 1` to `8`, `--seed N` for other ground of
+the same kind, and `--plain` to see the plain walking code there instead. W A S D send the robot where
+you want. On a laptop GPU it plays somewhat slower than real time.
 
 Run the tests with `cargo test --release -- --test-threads=1`: they share one GPU, and side by side
 they can run out of its memory.

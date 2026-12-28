@@ -5,6 +5,7 @@
 //!
 //! * [`planner`]     – [`PlannerEnvironment`]: the real robot, its walking controller and random servos.
 //! * [`evaluate`]    – compares a trained planner with the plain walking code.
+//! * [`watch`]       – one robot walking from target to target under a trained planner, for the display.
 //! * [`planner_kernel`] – the GPU kernels that score its decisions and observe.
 //!
 //! * [`env_kernel`]  – the demo spider's GPU kernel that scores steps, restarts episodes and observes.
@@ -25,6 +26,7 @@ pub mod planner_kernel;
 pub mod ppo;
 pub mod run;
 pub mod scan;
+pub mod watch;
 pub mod winners;
 
 pub use drive::Driver;

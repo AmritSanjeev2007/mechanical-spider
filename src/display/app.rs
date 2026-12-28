@@ -32,6 +32,7 @@ use super::mesh_renderer::{MeshLighting, MeshRenderer, MeshStyle};
 use super::skybox::Skybox;
 use super::terrain_renderer::TerrainRenderer;
 use super::drive_view::DriveView;
+use super::planner_view::PlannerView;
 use super::training_view::TrainingView;
 use super::walk_view::{self, Recording, WalkView};
 use crate::gpu_physics::GpuSolver;
@@ -80,6 +81,14 @@ pub fn run_walk(simulation: WalkSimulation, terrain: HeightField, recording: Opt
     run_app(App { terrain: Some(terrain), walk: Some(view), ..App::default() })
 }
 
+/// Opens the window with the robot of `view`, walked by a trained planner.
+pub fn run_planner(view: PlannerView) -> Result<(), Box<dyn Error>> {
+    if let Some(recording) = &view.recording {
+        std::fs::create_dir_all(&recording.folder)?;
+    }
+    run_app(App { terrain: Some(view.watch.terrain.clone()), planner: Some(view), ..App::default() })
+}
+
 fn run_app(mut app: App) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -102,6 +111,8 @@ struct App {
     drive: Option<Driver>,
     /// Handed to the display when the window opens, in walk mode.
     walk: Option<WalkView>,
+    /// A trained planner walking the real robot.
+    planner: Option<PlannerView>,
 }
 
 /// Everything that only exists while the window is open.
@@ -144,6 +155,8 @@ struct Display {
     drive: Option<DriveView>,
     /// In walk mode: the real robot and its walking controller.
     walk: Option<WalkView>,
+    /// A trained planner walking the real robot.
+    planner: Option<PlannerView>,
 }
 
 impl ApplicationHandler for App {
@@ -155,7 +168,8 @@ impl ApplicationHandler for App {
         let training = self.training.take();
         let drive = self.drive.take();
         let walk = self.walk.take();
-        match Display::new(event_loop, terrain, training, drive, walk) {
+        let planner = self.planner.take();
+        match Display::new(event_loop, terrain, training, drive, walk, planner) {
             Ok(display) => self.display = Some(display),
             Err(err) => {
                 self.error = Some(err.to_string());
@@ -227,6 +241,7 @@ impl Display {
         training: Option<TrainingRun>,
         drive: Option<Driver>,
         walk: Option<WalkView>,
+        planner: Option<PlannerView>,
     ) -> Result<Self, Box<dyn Error>> {
         let window_attributes = WindowAttributes::default()
             .with_title(TITLE)
@@ -296,7 +311,7 @@ impl Display {
         let mut camera = OrbitCamera::default();
         // The planner trains the real robot, which is a fifteenth of the demo spider.
         let small = training.as_ref().is_some_and(|t| t.spider.physics.leg_radius < 0.02);
-        if walk.is_some() || small {
+        if walk.is_some() || planner.is_some() || small {
             // The robot is 0.28 m long and walks along +X: see it from its front left, close by.
             camera.distance = walk_view::CAMERA_DISTANCE;
             camera.rotate_world_z(125f32.to_radians());
@@ -332,6 +347,7 @@ impl Display {
             training_clock: Instant::now(),
             drive: drive.map(DriveView::new),
             walk,
+            planner,
         })
     }
 
@@ -361,23 +377,28 @@ impl Display {
             }
         }
 
-        if let Some(view) = self.drive.as_mut() {
-            // WASD on the ground plane, relative to where the camera looks.
+        // WASD on the ground plane, relative to where the camera looks.
+        let direction = {
             let flat = |v: glam::Vec3| glam::Vec2::new(v.x, v.y).normalize_or_zero();
             let mut forward = flat(self.camera.forward());
             if forward == glam::Vec2::ZERO {
                 forward = flat(self.camera.up()); // looking straight down
             }
             let right = glam::Vec2::new(forward.y, -forward.x);
-            let mut direction = glam::Vec2::ZERO;
-            for (key, d) in [(KeyCode::KeyW, forward), (KeyCode::KeyS, -forward), (KeyCode::KeyD, right), (KeyCode::KeyA, -right)] {
-                if self.input.is_held(key) {
-                    direction += d;
-                }
-            }
-            view.update(dt, (direction != glam::Vec2::ZERO).then_some(direction));
+            let keys = [(KeyCode::KeyW, forward), (KeyCode::KeyS, -forward), (KeyCode::KeyD, right), (KeyCode::KeyA, -right)];
+            let sum: glam::Vec2 = keys.iter().filter(|(key, _)| self.input.is_held(*key)).map(|(_, d)| *d).sum();
+            (sum != glam::Vec2::ZERO).then_some(sum)
+        };
+        if let Some(view) = self.drive.as_mut() {
+            view.update(dt, direction);
             if view.follow {
                 self.camera.target = view.spider.head_position();
+            }
+        }
+        if let Some(view) = self.planner.as_mut() {
+            view.update(dt, direction);
+            if view.follow && view.frame.is_some() {
+                self.camera.target = view.robot.head_position() - glam::Vec3::Z * 0.05;
             }
         }
 
@@ -434,13 +455,18 @@ impl Display {
             let target = view.driver.target() + glam::Vec3::Z * 0.15;
             self.mesh_renderer.draw_balls(&gl, &[(target, 0.15, [0.2, 0.9, 0.3])], &lighting);
         } else if let Some(view) = &self.walk {
-            self.mesh_renderer.draw(&gl, &view.robot, &view.style, &lighting);
-            let color = view.style.root_color;
-            let mut sticks: Vec<_> = view.body_outline().into_iter().map(|(a, b)| (a, b, 0.010, color)).collect();
-            if self.terrain_renderer.visible {
-                sticks.extend(view.ground_lines().into_iter().map(|(a, b)| (a, b, 0.0012, [0.75, 0.70, 0.62])));
+            let ground = self.terrain_renderer.visible.then_some(&self.terrain);
+            draw_robot(&mut self.mesh_renderer, &gl, &view.robot, &view.style, ground, &lighting);
+            if view.recording.is_some() {
+                self.record_frame(&gl, size.width, size.height);
+                return;
             }
-            self.mesh_renderer.draw_sticks(&gl, &sticks, &lighting);
+        } else if let Some(view) = &self.planner {
+            if let Some(frame) = &view.frame {
+                let ground = self.terrain_renderer.visible.then_some(&self.terrain);
+                draw_robot(&mut self.mesh_renderer, &gl, &view.robot, &view.style, ground, &lighting);
+                self.mesh_renderer.draw_balls(&gl, &[(frame.target + glam::Vec3::Z * 0.015, 0.015, [0.2, 0.9, 0.3])], &lighting);
+            }
             if view.recording.is_some() {
                 self.record_frame(&gl, size.width, size.height);
                 return;
@@ -460,6 +486,7 @@ impl Display {
         draw_camera_panel(ui, &mut self.camera, &mut self.skybox, &mut self.grid, self.input.current_drag());
         // The mesh panel's sizes and ragdoll belong to the demo spider.
         let reset = self.walk.is_none()
+            && self.planner.is_none()
             && draw_mesh_panel(
                 ui,
                 &mut self.show_mesh,
@@ -471,6 +498,10 @@ impl Display {
             self.demo = DemoSpider::new(&self.terrain);
         }
         let gpu_action = match (self.training.as_mut(), self.drive.as_mut()) {
+            _ if self.planner.is_some() => {
+                self.planner.as_mut().expect("just checked").draw_panel(ui, GUI_SCALE);
+                GpuAction::None
+            }
             _ if self.walk.is_some() => {
                 self.walk.as_mut().expect("just checked").draw_panel(ui, GUI_SCALE);
                 GpuAction::None
@@ -545,7 +576,8 @@ impl Display {
                 glow::PixelPackData::Slice(&mut pixels),
             );
         }
-        let Some(recording) = self.walk.as_mut().and_then(|view| view.recording.as_mut()) else { return };
+        let walk = self.walk.as_mut().and_then(|view| view.recording.as_mut());
+        let Some(recording) = walk.or(self.planner.as_mut().and_then(|view| view.recording.as_mut())) else { return };
         let mut image = image::RgbaImage::from_raw(width, height, pixels).expect("one byte per channel");
         image::imageops::flip_vertical_in_place(&mut image); // OpenGL's first row is the bottom one
         let path = recording.folder.join(format!("frame_{:05}.png", recording.frame));
@@ -559,8 +591,26 @@ impl Display {
     }
 
     fn recording_finished(&self) -> bool {
-        self.walk.as_ref().and_then(|view| view.recording.as_ref()).is_some_and(|r| r.frame >= r.frames)
+        let walk = self.walk.as_ref().and_then(|view| view.recording.as_ref());
+        walk.or(self.planner.as_ref().and_then(|view| view.recording.as_ref())).is_some_and(|r| r.frame >= r.frames)
     }
+}
+
+/// The real robot, its body's outline, and lines on the ground under it if there is any to show.
+fn draw_robot(
+    renderer: &mut MeshRenderer,
+    gl: &glow::Context,
+    robot: &SpiderMech,
+    style: &MeshStyle,
+    ground: Option<&HeightField>,
+    lighting: &MeshLighting,
+) {
+    renderer.draw(gl, robot, style, lighting);
+    let mut sticks: Vec<_> = walk_view::body_outline(robot).into_iter().map(|(a, b)| (a, b, 0.010, style.root_color)).collect();
+    if let Some(terrain) = ground {
+        sticks.extend(walk_view::ground_lines(robot, terrain).into_iter().map(|(a, b)| (a, b, 0.0012, [0.75, 0.70, 0.62])));
+    }
+    renderer.draw_sticks(gl, &sticks, lighting);
 }
 
 /// Prefer multisampled configs, then whatever comes first.

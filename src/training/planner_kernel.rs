@@ -251,6 +251,15 @@ pub fn measure_kernel(
     }
 }
 
+/// Copies the pose of `robot` to place number `at` of `trace`.
+#[cube(launch)]
+pub fn trace_kernel(poses: &[f32], trace: &mut [f32], robot: u32, at: u32) {
+    let i = ABSOLUTE_POS;
+    if i < 7 + JOINTS {
+        trace[at as usize * (7 + JOINTS) + i] = poses[robot as usize * (7 + JOINTS) + i];
+    }
+}
+
 /// Scores the decision every robot just carried out and prepares the next one.
 /// With `init`, every robot starts an episode and nothing is scored.
 #[cube(launch)]

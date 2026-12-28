@@ -257,6 +257,11 @@ pub fn terrains(levels: usize, size: f32, spacing: f32, seed: u64) -> Vec<Height
     (0..KINDS.len() * levels).map(|i| ground(i / levels, i % levels, levels, seed.wrapping_add(1000 * i as u64)).generate(&grid)).collect()
 }
 
+/// The terrain of one kind at one level: the same as [`terrains`] makes.
+pub fn ground_terrain(kind: usize, level: usize, levels: usize, size: f32, spacing: f32, seed: u64) -> HeightField {
+    ground(kind, level, levels, seed.wrapping_add(1000 * (kind * levels + level) as u64)).generate(&Grid::new(Vec2::splat(size), spacing))
+}
+
 fn ground(kind: usize, level: usize, levels: usize, seed: u64) -> Generator {
     let f = (level + 1) as f32 / levels as f32;
     let texture = Generator::Noise { amplitude: 0.003 * f, wavelength: 0.09, octaves: 2, roughness: 0.45, seed };
@@ -293,6 +298,8 @@ pub struct PlannerEnvironment {
     /// When set, [`trace`](Self::trace) gets this robot's pose after every control step.
     pub traced: Option<usize>,
     pub trace: Vec<f32>,
+    /// The same on the GPU, for one decision, so that it takes one read and not one per control step.
+    trace_buffer: Handle,
 }
 
 impl PlannerEnvironment {
@@ -339,6 +346,7 @@ impl PlannerEnvironment {
             scan_poses: zeros(count * SCAN_POSE),
             traced: None,
             trace: Vec::new(),
+            trace_buffer: zeros(CONTROL_STEPS * (7 + JOINTS)),
             simulation,
             config,
         };
@@ -349,6 +357,12 @@ impl PlannerEnvironment {
 
     fn read_f32(&self, handle: &Handle) -> Vec<f32> {
         f32::from_bytes(&self.simulation.solver.client.read_one_unchecked(handle.clone())).to_vec()
+    }
+
+    /// Several buffers in one go: every separate read waits for the GPU.
+    fn read_all<const N: usize>(&self, handles: [&Handle; N]) -> [Vec<f32>; N] {
+        let bytes = self.simulation.solver.client.read(handles.into_iter().cloned().collect()).expect("the GPU answers");
+        std::array::from_fn(|i| f32::from_bytes(&bytes[i]).to_vec())
     }
 
     /// Every robot's state, `PLANNER_STATE` each.
@@ -457,32 +471,39 @@ impl Environment for PlannerEnvironment {
         let client = self.simulation.solver.client.clone();
         let commands: Vec<f32> = actions.chunks(ACTIONS).flat_map(command).collect();
         let commands = client.create_from_slice(f32::as_bytes(&commands));
-        for _ in 0..CONTROL_STEPS {
+        for step in 0..CONTROL_STEPS {
             self.simulation.control(commands.clone());
             self.simulation.solver.step_servos_handle(self.simulation.targets.clone(), self.controls.clone());
             self.measure();
             if let Some(robot) = self.traced {
-                let poses = self.read_f32(&self.simulation.solver.poses);
-                self.trace.extend_from_slice(&poses[robot * self.pose_len()..][..self.pose_len()]);
+                unsafe {
+                    planner_kernel::trace_kernel::launch(
+                        &client,
+                        CubeCount::Static(1, 1, 1),
+                        CubeDim::new_1d(WORKGROUP),
+                        BufferArg::from_raw_parts(self.simulation.solver.poses.clone(), self.count() * self.pose_len()),
+                        BufferArg::from_raw_parts(self.trace_buffer.clone(), CONTROL_STEPS * self.pose_len()),
+                        robot as u32,
+                        step as u32,
+                    );
+                }
             }
         }
         self.decide(client.create_from_slice(f32::as_bytes(actions)), false);
-        StepResult {
-            rewards: self.read_f32(&self.rewards),
-            dones: self.read_f32(&self.dones),
-            finished: self.read_f32(&self.finished),
-            final_poses: self.read_f32(&self.final_poses),
+        let [rewards, dones, finished, final_poses, trace] =
+            self.read_all([&self.rewards, &self.dones, &self.finished, &self.final_poses, &self.trace_buffer]);
+        if self.traced.is_some() {
+            self.trace.extend(trace);
         }
+        StepResult { rewards, dones, finished, final_poses }
     }
 
     fn observe(&self) -> Observation {
-        let client = &self.simulation.solver.client;
-        Observation {
-            body: self.read_f32(&self.observations),
-            scan_poses: self.read_f32(&self.scan_poses),
-            terrain_index: u32::from_bytes(&client.read_one_unchecked(self.simulation.solver.terrain_index.clone())).to_vec(),
-            targets: self.read_f32(&self.targets),
-        }
+        let solver = &self.simulation.solver;
+        let handles = vec![self.observations.clone(), self.scan_poses.clone(), self.targets.clone(), solver.terrain_index.clone()];
+        let bytes = solver.client.read(handles).expect("the GPU answers");
+        let floats = |i: usize| f32::from_bytes(&bytes[i]).to_vec();
+        Observation { body: floats(0), scan_poses: floats(1), targets: floats(2), terrain_index: u32::from_bytes(&bytes[3]).to_vec() }
     }
 }
 

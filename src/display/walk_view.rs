@@ -17,7 +17,7 @@ use super::mesh_renderer::MeshStyle;
 /// robot moves in slow motion instead of the window freezing.
 const MAX_STEPS_PER_FRAME: usize = 6;
 /// Control steps per recorded frame, for 25 frames per simulated second.
-const STEPS_PER_RECORDED_FRAME: usize = 4;
+pub const STEPS_PER_RECORDED_FRAME: usize = 4;
 /// Camera distance the robot is first shown from, in m.
 pub const CAMERA_DISTANCE: f32 = 0.40;
 /// Lines on the ground around the robot, this far apart and this far out, in m.
@@ -126,30 +126,6 @@ impl WalkView {
         }
     }
 
-    /// The edge of the body: lines between neighbouring hips.
-    pub fn body_outline(&self) -> Vec<(Vec3, Vec3)> {
-        let hips: Vec<Vec3> = self.robot.children(self.robot.root()).map(|id| self.robot.ball(id).position()).collect();
-        // L1–L4 run front to back, then R1–R4 do.
-        let half = LEGS / 2;
-        let around: Vec<usize> = (0..half).chain((half..LEGS).rev()).collect();
-        (0..LEGS).map(|i| (hips[around[i]], hips[around[(i + 1) % LEGS]])).collect()
-    }
-
-    /// A 5 cm grid lying on the ground around the robot, so its motion shows.
-    pub fn ground_lines(&self) -> Vec<(Vec3, Vec3)> {
-        let centre = (self.robot.head_position() / LINE_SPACING).round();
-        let point = |i: i32, j: i32| {
-            let (x, y) = ((centre.x + i as f32) * LINE_SPACING, (centre.y + j as f32) * LINE_SPACING);
-            Vec3::new(x, y, self.terrain.height(x, y))
-        };
-        let along = -LINE_REACH..LINE_REACH;
-        let across = -LINE_REACH..=LINE_REACH;
-        across
-            .flat_map(|k| along.clone().map(move |i| (i, k)))
-            .flat_map(|(i, k)| [(point(i, k), point(i + 1, k)), (point(k, i), point(k, i + 1))])
-            .collect()
-    }
-
     pub fn draw_panel(&mut self, ui: &imgui::Ui, scale: f32) {
         ui.window("Walk")
             .position([320.0 * scale, 10.0 * scale], imgui::Condition::FirstUseEver)
@@ -194,6 +170,30 @@ fn script(t: f32) -> Steering {
         t if t < 0.92 => [0.0, 1.0, 0.0],
         _ => [0.0, 0.0, 0.0],
     }
+}
+
+/// The edge of the body: lines between neighbouring hips.
+pub fn body_outline(robot: &SpiderMech) -> Vec<(Vec3, Vec3)> {
+    let hips: Vec<Vec3> = robot.children(robot.root()).map(|id| robot.ball(id).position()).collect();
+    // L1–L4 run front to back, then R1–R4 do.
+    let half = LEGS / 2;
+    let around: Vec<usize> = (0..half).chain((half..LEGS).rev()).collect();
+    (0..LEGS).map(|i| (hips[around[i]], hips[around[(i + 1) % LEGS]])).collect()
+}
+
+/// A 5 cm grid lying on the ground around the robot, so its motion shows.
+pub fn ground_lines(robot: &SpiderMech, terrain: &HeightField) -> Vec<(Vec3, Vec3)> {
+    let centre = (robot.head_position() / LINE_SPACING).round();
+    let point = |i: i32, j: i32| {
+        let (x, y) = ((centre.x + i as f32) * LINE_SPACING, (centre.y + j as f32) * LINE_SPACING);
+        Vec3::new(x, y, terrain.height(x, y))
+    };
+    let along = -LINE_REACH..LINE_REACH;
+    let across = -LINE_REACH..=LINE_REACH;
+    across
+        .flat_map(|k| along.clone().map(move |i| (i, k)))
+        .flat_map(|(i, k)| [(point(i, k), point(i + 1, k)), (point(k, i), point(k, i + 1))])
+        .collect()
 }
 
 /// Ball and stick sizes for `robot`, which is a fifteenth of the demo spider's size.
