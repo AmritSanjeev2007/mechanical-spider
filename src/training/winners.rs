@@ -7,6 +7,8 @@
 //! an episode ends with the best return of the round so far, its recording
 //! is kept. At the end of the round the kept episode is the winner.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use super::env_kernel::{
@@ -169,5 +171,70 @@ impl WinnerRecorder {
         });
         self.round += 1;
         winner
+    }
+}
+
+/// What a winner was trained for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Task {
+    /// The planner of the real robot.
+    Planner,
+    /// The demo spider's end-to-end policy.
+    Demo,
+}
+
+impl Winner {
+    /// Told by the pace of its decisions, which tells every winner file apart.
+    pub fn task(&self) -> Task {
+        if self.steps_per_second == demo_rate() { Task::Demo } else { Task::Planner }
+    }
+}
+
+/// The highest-numbered winner of the most recent run of `task` that has any.
+pub fn latest_winner(runs: &Path, task: Task) -> Option<PathBuf> {
+    let mut stamps: Vec<PathBuf> = std::fs::read_dir(runs).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    // Run folders are named by their start time in seconds: newest is largest.
+    stamps.sort_by_key(|p| (p.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u64>().ok()), p.clone()));
+    stamps.iter().rev().find_map(|run| {
+        let mut winners: Vec<PathBuf> = std::fs::read_dir(run.join("winners"))
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        winners.sort();
+        let last = winners.pop()?;
+        let winner: Winner = serde_json::from_str(&std::fs::read_to_string(&last).ok()?).ok()?;
+        (winner.task() == task).then_some(last)
+    })
+}
+
+/// The policy that `winner`, read from `path`, was walking with:
+/// `runs/<stamp>/winners/round_N.json` belongs to `runs/<stamp>/policies/policy_round_N.bpk`.
+pub fn policy_of(path: &Path, winner: &Winner) -> PathBuf {
+    let run = path.parent().and_then(Path::parent).unwrap_or(Path::new("."));
+    run.join("policies").join(format!("policy_round_{:05}.bpk", winner.round))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_latest_winner_is_of_the_task_asked_for() {
+        let runs = std::env::temp_dir().join(format!("spider_mech_runs_{}", std::process::id()));
+        let save = |run: &str, extra: &str| {
+            let directory = runs.join(run).join("winners");
+            std::fs::create_dir_all(&directory).unwrap();
+            let text = format!(
+                r#"{{"round":3,"iteration":1,"episode_return":1.0,"outcome":"success","steps":10,{extra}"mean_height":0.1,"level":0,"target":[0,0,0],"frame_stride":1,"pose_len":31,"frames":[]}}"#
+            );
+            std::fs::write(directory.join("round_00003.json"), text).unwrap();
+        };
+        save("10", ""); // before planners, files did not say how fast the steps were
+        save("20", r#""steps_per_second":10.0,"#);
+        let run = |task| latest_winner(&runs, task).unwrap().parent().unwrap().parent().unwrap().file_name().unwrap().to_owned();
+        assert_eq!((run(Task::Demo), run(Task::Planner)), ("10".into(), "20".into()));
+        std::fs::remove_dir_all(&runs).unwrap();
     }
 }

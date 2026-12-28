@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use spider_mech::display;
 use spider_mech::training::ppo::curriculum_terrain;
+use spider_mech::training::winners::{latest_winner, policy_of, Task};
 use spider_mech::training::{Driver, EnvConfig, TrainConfig, Winner};
 
 fn main() {
@@ -37,13 +38,11 @@ fn main() {
 
     let winner_path = match positional {
         Some(path) => path,
-        None => latest_winner(Path::new("runs")).unwrap_or_else(|| fail("no winners found under runs/: train first with `cargo run --release -- --train`")),
+        None => latest_winner(Path::new("runs"), Task::Demo).unwrap_or_else(|| fail("no winners found under runs/: train first with `cargo run --release -- --train --demo`")),
     };
     let text = std::fs::read_to_string(&winner_path).unwrap_or_else(|e| fail(&format!("could not read {}: {e}", winner_path.display())));
     let winner: Winner = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{} is not a winner file: {e}", winner_path.display())));
-    // runs/<stamp>/winners/round_N.json → runs/<stamp>/policies/policy_round_N.bpk
-    let run = winner_path.parent().and_then(Path::parent).unwrap_or(Path::new("."));
-    let policy = run.join("policies").join(format!("policy_round_{:05}.bpk", winner.round));
+    let policy = policy_of(&winner_path, &winner);
 
     let levels = EnvConfig::default().levels;
     let level = number("--level").map(|l| l as usize).unwrap_or(winner.level).min(levels - 1);
@@ -64,23 +63,6 @@ fn main() {
     if let Err(err) = display::run_drive(driver) {
         fail(&format!("display error: {err}"));
     }
-}
-
-/// The highest-numbered winner of the most recent run that has any.
-fn latest_winner(runs: &Path) -> Option<PathBuf> {
-    let mut stamps: Vec<PathBuf> = std::fs::read_dir(runs).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    // Run folders are named by their start time in seconds: newest is largest.
-    stamps.sort_by_key(|p| (p.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u64>().ok()), p.clone()));
-    stamps.iter().rev().find_map(|run| {
-        let mut winners: Vec<PathBuf> = std::fs::read_dir(run.join("winners"))
-            .ok()?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "json"))
-            .collect();
-        winners.sort();
-        winners.pop()
-    })
 }
 
 fn fail(message: &str) -> ! {
