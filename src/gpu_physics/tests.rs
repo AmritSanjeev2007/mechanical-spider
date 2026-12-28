@@ -326,15 +326,26 @@ fn standing_on_rough_ground_nothing_sinks_in() {
         let actions: Vec<f32> = wave(gpu.torque_count(), step as f32 / 60.0, 0.0).iter().map(|t| t / 30.0).collect();
         gpu.step_pd(&actions, PdGains::default());
     }
+    // The waving makes it hop, and a hard landing dents the soft ground: let it stand first.
+    for _ in 0..180 {
+        gpu.step_pd(&vec![0.0; gpu.torque_count()], PdGains::default());
+    }
     gpu.download();
     let after = posed(&gpu, 0, &spider);
     assert!(after.head_position().z - terrain.height(0.0, 0.0) > 0.3, "still standing: head at {}", after.head_position());
     for id in after.ids() {
         let p = after.ball(id).position();
-        // How far the ball reaches below the terrain's tangent plane under it.
-        let n = terrain.normal(p.x, p.y);
-        let depth = (Vec3::new(p.x, p.y, terrain.height(p.x, p.y)) - p).dot(n) + after.contact_radius(id);
-        assert!(depth < 0.03, "a ball is {depth} m into the rough ground");
+        // How far the nearest point of the ground is inside the ball.
+        let r = after.contact_radius(id);
+        let nearest = (0..61 * 61)
+            .map(|i| {
+                let (x, y) = (p.x + r * ((i % 61) as f32 / 30.0 - 1.0), p.y + r * ((i / 61) as f32 / 30.0 - 1.0));
+                Vec3::new(x, y, terrain.height(x, y)).distance(p)
+            })
+            .fold(f32::INFINITY, f32::min);
+        let depth = r - nearest;
+        assert!(p.z > terrain.height(p.x, p.y), "a ball's centre is under the ground");
+        assert!(depth < 0.02, "a ball is {depth} m into the rough ground");
     }
     let touching = (0..gpu.topology().bodies).filter(|&b| gpu.is_touching(0, b)).count();
     assert!(touching >= 3, "standing on at least three balls, not {touching}");

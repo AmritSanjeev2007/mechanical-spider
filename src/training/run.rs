@@ -13,9 +13,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::gpu_physics::SpiderMech;
+use crate::robot::RobotDesign;
 use crate::terrain::HeightField;
 
 use super::environment::EnvConfig;
+use super::planner::{self, PlannerConfig};
 use super::ppo::{curriculum_terrains, IterationReport, TrainConfig, Trainer};
 use super::winners::Winner;
 
@@ -27,12 +30,23 @@ pub enum TrainingMessage {
     Failed(String),
 }
 
+/// What to train.
+#[derive(Clone)]
+pub enum Task {
+    /// The planner network of the real robot, over its walking controller.
+    Planner(PlannerConfig, RobotDesign),
+    /// The demo spider's end-to-end policy.
+    Demo(EnvConfig),
+}
+
 /// The display's end of a training run.
 pub struct TrainingRun {
     pub messages: Receiver<TrainingMessage>,
     /// The terrain of every curriculum level, the same the trainer uses.
     pub terrains: Vec<HeightField>,
     pub directory: PathBuf,
+    /// What is being trained, to draw.
+    pub spider: SpiderMech,
     stop: Arc<AtomicBool>,
 }
 
@@ -50,8 +64,14 @@ impl Drop for TrainingRun {
 }
 
 /// Starts training on a new thread.
-pub fn start(config: TrainConfig, env_config: EnvConfig) -> TrainingRun {
-    let terrains = curriculum_terrains(env_config.levels, config.terrain_size, config.terrain_spacing, config.seed);
+///
+/// `iterations` ends it after so many iterations.
+pub fn start(config: TrainConfig, task: Task, iterations: Option<usize>) -> TrainingRun {
+    let (size, spacing, seed) = (config.terrain_size, config.terrain_spacing, config.seed);
+    let (terrains, spider) = match &task {
+        Task::Planner(c, design) => (planner::terrains(c.levels, size, spacing, seed), design.spider()),
+        Task::Demo(c) => (curriculum_terrains(c.levels, size, spacing, seed), SpiderMech::demo()),
+    };
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let directory = PathBuf::from("runs").join(stamp.to_string());
     let stop = Arc::new(AtomicBool::new(false));
@@ -65,7 +85,7 @@ pub fn start(config: TrainConfig, env_config: EnvConfig) -> TrainingRun {
         .spawn(move || {
             let failed = sender.clone();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                train(config, env_config, thread_terrains, thread_directory, thread_stop, sender)
+                train(config, task, iterations, thread_terrains, thread_directory, thread_stop, sender)
             }));
             let message = match outcome {
                 Ok(Ok(())) => return,
@@ -81,27 +101,33 @@ pub fn start(config: TrainConfig, env_config: EnvConfig) -> TrainingRun {
         })
         .expect("failed to start the training thread");
 
-    TrainingRun { messages, terrains, directory, stop }
+    TrainingRun { messages, terrains, directory, spider, stop }
 }
 
 fn train(
     config: TrainConfig,
-    env_config: EnvConfig,
+    task: Task,
+    iterations: Option<usize>,
     terrains: Vec<HeightField>,
     directory: PathBuf,
     stop: Arc<AtomicBool>,
     sender: Sender<TrainingMessage>,
 ) -> std::io::Result<()> {
     let environments = config.environments;
-    let mut trainer = Trainer::with_terrains(config, env_config, terrains);
-    println!("training {environments} spiders, height scan {0}×{0}; saving to {1}", trainer.scan_side(), directory.display());
+    let mut trainer = match task {
+        Task::Planner(c, design) => Trainer::for_planner(config, c, design, terrains),
+        Task::Demo(c) => Trainer::with_terrains(config, c, terrains),
+    };
+    println!("training {environments} robots, height scan {0}×{0}; saving to {1}", trainer.scan_side(), directory.display());
     let _ = sender.send(TrainingMessage::Started { scan_side: trainer.scan_side() });
     std::fs::create_dir_all(directory.join("winners"))?;
 
-    while !stop.load(Ordering::Relaxed) {
+    let mut done = 0;
+    while !stop.load(Ordering::Relaxed) && iterations.is_none_or(|n| done < n) {
         let (report, winners) = trainer.iterate();
+        done += 1;
         println!(
-            "iteration {:>5}  {:>7.0} steps/s  return {:>7.2}  success {:>5.1}%  falls {:>5.1}%  height {:.2} m  level {:.2}  kl {:.4}  lr {:.1e}",
+            "iteration {:>5}  {:>7.0} steps/s  return {:>7.2}  success {:>5.1}%  falls {:>5.1}%  height {:.3} m  level {:.2}  kl {:.4}  lr {:.1e}",
             report.iteration,
             report.steps_per_second,
             report.mean_return,
@@ -123,7 +149,7 @@ fn train(
                 winner.outcome,
                 winner.level,
                 winner.episode_return,
-                winner.steps as f32 / 60.0,
+                winner.seconds(),
                 path.display()
             );
             if sender.send(TrainingMessage::Winner(Box::new(winner))).is_err() {

@@ -19,9 +19,9 @@ const MAX_STEPS_PER_FRAME: usize = 6;
 /// Control steps per recorded frame, for 25 frames per simulated second.
 const STEPS_PER_RECORDED_FRAME: usize = 4;
 /// Camera distance the robot is first shown from, in m.
-pub const CAMERA_DISTANCE: f32 = 0.70;
+pub const CAMERA_DISTANCE: f32 = 0.40;
 /// Lines on the ground around the robot, this far apart and this far out, in m.
-const LINE_SPACING: f32 = 0.1;
+const LINE_SPACING: f32 = 0.05;
 const LINE_REACH: i32 = 10;
 
 /// What the held keys ask for, each in −1..1: forwards, left, counter-clockwise.
@@ -59,15 +59,7 @@ pub struct Recording {
 impl WalkView {
     /// Shows robot 0 of `simulation`, which stands on `terrain`.
     pub fn new(simulation: WalkSimulation, terrain: HeightField) -> Self {
-        let physics = simulation.robot(0).physics;
-        let design = &simulation.config().design;
-        let style = MeshStyle {
-            root_radius: 0.030,
-            ball_radius: 0.014,
-            foot_radius: design.foot.radius,
-            stick_radius: 0.75 * physics.leg_radius,
-            ..MeshStyle::default()
-        };
+        let style = robot_style(&simulation.robot(0));
         Self {
             robot: simulation.robot(0),
             time_step: simulation.config().time_step,
@@ -143,7 +135,7 @@ impl WalkView {
         (0..LEGS).map(|i| (hips[around[i]], hips[around[(i + 1) % LEGS]])).collect()
     }
 
-    /// A 10 cm grid lying on the ground around the robot, so its motion shows.
+    /// A 5 cm grid lying on the ground around the robot, so its motion shows.
     pub fn ground_lines(&self) -> Vec<(Vec3, Vec3)> {
         let centre = (self.robot.head_position() / LINE_SPACING).round();
         let point = |i: i32, j: i32| {
@@ -174,8 +166,8 @@ impl WalkView {
                 }
                 ui.new_line();
                 ui.slider_config("Speed", 0.1, 1.0).display_format("%.2f of top").build(&mut self.speed);
-                ui.slider_config("Height (m)", 0.090, 0.135).display_format("%.3f").build(&mut self.command.height);
-                ui.slider_config("Step height (m)", 0.015, 0.040).display_format("%.3f").build(&mut self.command.step_height);
+                ui.slider_config("Height (m)", 0.055, 0.070).display_format("%.3f").build(&mut self.command.height);
+                ui.slider_config("Step height (m)", 0.008, 0.022).display_format("%.3f").build(&mut self.command.step_height);
                 ui.slider_config("Steps per second", 0.4, 1.5).display_format("%.2f").build(&mut self.command.frequency);
                 ui.separator();
                 let velocity = self.simulation.solver.velocities(0).head_linear;
@@ -183,7 +175,7 @@ impl WalkView {
                 let hip_height = position.z - self.terrain.height(position.x, position.y);
                 ui.text(format!("{:.3} m/s, hips {:.0} mm above the ground", velocity.length(), 1000.0 * hip_height));
                 ui.text(format!(
-                    "Hardest working servo: {:.2} N m (rated {:.2}), {:.0}% of its voltage",
+                    "Hardest working servo: {:.3} N m (rated {:.3}), {:.0}% of its voltage",
                     self.torque,
                     self.simulation.servo.rated(),
                     100.0 * self.line_use
@@ -201,5 +193,16 @@ fn script(t: f32) -> Steering {
         t if t < 0.70 => [0.0, 0.0, 0.9],
         t if t < 0.92 => [0.0, 1.0, 0.0],
         _ => [0.0, 0.0, 0.0],
+    }
+}
+
+/// Ball and stick sizes for `robot`, which is a fifteenth of the demo spider's size.
+pub fn robot_style(robot: &SpiderMech) -> MeshStyle {
+    MeshStyle {
+        root_radius: 0.018,
+        ball_radius: 0.008,
+        foot_radius: robot.ids().map(|id| robot.contact_radius(id)).fold(f32::INFINITY, f32::min),
+        stick_radius: 0.75 * robot.physics.leg_radius,
+        ..MeshStyle::default()
     }
 }

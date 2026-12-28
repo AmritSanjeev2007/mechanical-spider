@@ -21,7 +21,7 @@ use crate::gpu_physics::SpiderMech;
 use crate::terrain::{HeightField, Terrain};
 
 use super::env_kernel::{DONE_TERMINAL, OBSERVATION, SCAN_POSE};
-use super::environment::{EnvConfig, GpuEnvironment, Observation};
+use super::environment::{EnvConfig, Environment, GpuEnvironment, Observation};
 use super::model::{Actor, ModelConfig};
 use super::ppo::{Normalizer, TrainConfig, normalizer_path};
 use super::scan::HeightScan;
@@ -185,7 +185,7 @@ fn write_target(body: &mut [f32], scan_pose: &[f32], target: Vec2) {
 }
 
 /// The policy's mean actions `[n, actions]` for raw body observations.
-fn mean_actions(
+pub(crate) fn mean_actions(
     actor: &Actor,
     scan: &HeightScan,
     normalizer: &Normalizer,

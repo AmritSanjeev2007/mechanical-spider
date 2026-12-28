@@ -6,9 +6,9 @@
 //! cargo run --release --bin walk -- --record FOLDER [--seconds S]
 //! ```
 //!
-//! Opens the window with the robot from `Design/spider_design_params.json`:
+//! Opens the window with the robot from `Design/spider_design_params_v4.json`:
 //! W, A, S, D walk it and Q, E turn it. `--check` instead walks the design's
-//! twelve test cases without a window and prints how each went. `--record`
+//! test cases without a window and prints how each went. `--record`
 //! writes a scripted walk as PNG frames, 25 per simulated second.
 
 use std::path::PathBuf;
@@ -33,20 +33,20 @@ fn main() {
 
     if args.iter().any(|a| a == "--check") {
         let results = trials::run_all(&design);
-        println!("Servos on {} V. u: share of the available voltage used.\n", trials::LOW_BATTERY);
+        println!("Servos on {} V. u: share of the available voltage used.\n", trials::LOW_SUPPLY);
         println!("{}", trials::table(&results));
         return;
     }
 
     let ground = match value("--terrain").unwrap_or("flat") {
         "flat" => Generator::Flat { height: 0.0 },
-        "bumps" => Generator::Noise { amplitude: 0.03, wavelength: 0.5, octaves: 3, roughness: 0.4, seed: 3 },
-        "stairs" => Generator::Stairs { direction: Vec2::X, step_height: 0.015, step_depth: 0.20 },
+        "bumps" => Generator::Noise { amplitude: 0.015, wavelength: 0.18, octaves: 3, roughness: 0.4, seed: 3 },
+        "stairs" => Generator::Stairs { direction: Vec2::X, step_height: 0.010, step_depth: 0.12 },
         "slope" => Generator::Slope { uphill: Vec2::X, angle: 15f32.to_radians() },
         other => fail(&format!("no terrain called {other}: use flat, bumps, stairs or slope")),
     };
-    let terrain = ground.generate(&Grid::new(Vec2::splat(8.0), 0.02));
-    let simulation = WalkSimulation::new(WalkConfig::new(design), 1, std::slice::from_ref(&terrain), number("--voltage", 12.0));
+    let terrain = ground.generate(&Grid::new(Vec2::splat(4.0), 0.005));
+    let simulation = WalkSimulation::new(WalkConfig::new(design), 1, std::slice::from_ref(&terrain), number("--voltage", 6.0));
     let recording = value("--record").map(|folder| Recording {
         folder: PathBuf::from(folder),
         frame: 0,

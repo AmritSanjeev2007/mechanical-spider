@@ -9,8 +9,6 @@ use glam::{Quat, Vec3};
 use crate::gpu_physics::SpiderMech;
 use crate::training::{IterationReport, TrainingMessage, TrainingRun, Winner};
 
-/// Frames of a winner shown per second (it was recorded at 30).
-const PLAYBACK_FPS: f32 = 30.0;
 /// Pause on the last frame before the replay starts again, in s.
 const END_PAUSE: f32 = 1.0;
 
@@ -31,6 +29,7 @@ pub struct TrainingView {
 impl TrainingView {
     pub fn new(run: TrainingRun) -> Self {
         Self {
+            spider: run.spider.clone(),
             run,
             report: None,
             winner: None,
@@ -38,7 +37,6 @@ impl TrainingView {
             scan_side: None,
             error: None,
             time: 0.0,
-            spider: SpiderMech::demo(),
             follow: true,
         }
     }
@@ -68,14 +66,20 @@ impl TrainingView {
             let frames = winner.frame_count();
             if frames > 0 {
                 self.time += dt;
-                let length = frames as f32 / PLAYBACK_FPS + END_PAUSE;
+                let rate = winner.frames_per_second();
+                let length = frames as f32 / rate + END_PAUSE;
                 if self.time > length {
                     self.time %= length;
                 }
-                let frame = ((self.time * PLAYBACK_FPS) as usize).min(frames - 1);
-                let q = winner.frame(frame);
-                self.spider.set_head_pose(Vec3::from_slice(&q[0..3]), Quat::from_slice(&q[3..7]));
-                self.spider.set_joint_angles(&q[7..]);
+                // Between two frames: the planner's are only 10 per second.
+                let at = (self.time * rate).min((frames - 1) as f32);
+                let (a, b) = (winner.frame(at as usize), winner.frame((at as usize + 1).min(frames - 1)));
+                let t = at.fract();
+                let position = Vec3::from_slice(&a[0..3]).lerp(Vec3::from_slice(&b[0..3]), t);
+                let orientation = Quat::from_slice(&a[3..7]).slerp(Quat::from_slice(&b[3..7]), t);
+                let angles: Vec<f32> = a[7..].iter().zip(&b[7..]).map(|(a, b)| a + (b - a) * t).collect();
+                self.spider.set_head_pose(position, orientation);
+                self.spider.set_joint_angles(&angles);
             }
         }
         new_level
@@ -85,7 +89,7 @@ impl TrainingView {
     pub fn frame(&self) -> Option<(usize, usize)> {
         self.winner.as_ref().map(|w| {
             let frames = w.frame_count();
-            (((self.time * PLAYBACK_FPS) as usize).min(frames.saturating_sub(1)), frames)
+            (((self.time * w.frames_per_second()) as usize).min(frames.saturating_sub(1)), frames)
         })
     }
 
@@ -113,7 +117,7 @@ impl TrainingView {
                                 100.0 * r.success_rate,
                                 100.0 * r.fall_rate
                             ));
-                            ui.text(format!("Mean height {:.2} m", r.mean_height));
+                            ui.text(format!("Mean height {:.3} m", r.mean_height));
                         }
                         ui.text(format!("Mean level {:.2}, exploration {:.2}", r.mean_level, r.mean_std));
                         ui.text(format!("KL {:.4}, learning rate {:.1e}", r.kl, r.learning_rate));
@@ -124,15 +128,15 @@ impl TrainingView {
                     (Some(w), Some((frame, frames))) => {
                         ui.text(format!("Winner of round {} (iteration {})", w.round, w.iteration));
                         ui.text(format!(
-                            "{} on level {}, return {:.1}, {:.1} s",
+                            "{} on terrain {}, return {:.1}, {:.1} s",
                             w.outcome,
                             w.level,
                             w.episode_return,
-                            w.steps as f32 / 60.0
+                            w.seconds()
                         ));
-                        ui.text(format!("Mean height {:.2} m, frame {}/{}", w.mean_height, frame + 1, frames));
+                        ui.text(format!("Mean height {:.3} m, frame {}/{}", w.mean_height, frame + 1, frames));
                     }
-                    _ => ui.text_wrapped("The first winner arrives after one round (20 s of simulated time)."),
+                    _ => ui.text_wrapped("The first winner arrives after one round (one episode length of simulated time)."),
                 }
                 ui.checkbox("Camera follows the spider", &mut self.follow);
             });

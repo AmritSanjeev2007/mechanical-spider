@@ -23,6 +23,7 @@ pub mod trials;
 use glam::Vec3;
 
 use crate::gpu_physics::kernel::{v3, Q4};
+use crate::gpu_physics::ServoModel;
 use crate::robot::RobotDesign;
 
 use controller::*;
@@ -33,9 +34,9 @@ pub use simulation::WalkSimulation;
 /// Which legs step when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gait {
-    /// Two groups of four take turns. Up to 0.10 m/s.
+    /// Two groups of four take turns. Up to 0.05 m/s.
     Tetrapod,
-    /// Two legs swing at a time. Slow and very stable, for rough ground and slopes.
+    /// Two legs swing at a time. Up to 0.02 m/s and very stable, for rough ground and slopes.
     Ripple,
 }
 
@@ -64,10 +65,10 @@ impl Default for WalkCommand {
         Self {
             velocity: [0.0, 0.0],
             yaw_rate: 0.0,
-            height: 0.115,
+            height: 0.060,
             gait: Gait::Tetrapod,
-            frequency: 0.6,
-            step_height: 0.035,
+            frequency: 0.4,
+            step_height: 0.018,
             foothold_offsets: [[0.0; 2]; LEGS],
         }
     }
@@ -110,7 +111,8 @@ pub struct WalkConfig {
     /// Share of the cycle a foot is on the ground: tetrapod when slow and at
     /// top speed, and ripple.
     pub duty: [f32; 3],
-    /// Longest stride, in m. Beyond it neighbouring legs touched in CAD.
+    /// Longest stride, in m. The design allows 32 mm, but there the middle
+    /// legs touched in the CAD simulation once the servos' lag was included.
     pub max_stride: f32,
     /// How far from its nominal place a foot may land, along and across its way, in m.
     pub envelope: [f32; 2],
@@ -132,20 +134,20 @@ pub struct WalkConfig {
 impl WalkConfig {
     pub fn new(design: RobotDesign) -> Self {
         Self {
-            max_joint_speed: 0.95 * design.actuator.no_load_speed * design.actuator.design_voltage_for_checks / 12.0,
+            max_joint_speed: 0.95 * design.actuator.no_load_speed * design.actuator.design_voltage_for_checks / ServoModel::NOMINAL_VOLTAGE,
             design,
             time_step: 0.01,
-            tetrapod_limits: [0.10, 0.08, 0.5],
-            ripple_limits: [0.04, 0.04, 0.2],
+            tetrapod_limits: [0.05, 0.04, 0.5],
+            ripple_limits: [0.02, 0.02, 0.2],
             duty: [0.55, 0.50, 0.75],
-            max_stride: 0.060,
-            envelope: [0.030, 0.020],
-            acceleration: [0.15, 0.8],
-            lift_acceleration: 1.4,
+            max_stride: 0.028,
+            envelope: [0.014, 0.010],
+            acceleration: [0.075, 0.8],
+            lift_acceleration: 1.8,
             body_gain: 4.0,
             levelling: 0.0,
             velocity_gain: 0.02,
-            probe: [0.05, 0.03],
+            probe: [0.03, 0.015],
         }
     }
 

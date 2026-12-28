@@ -9,9 +9,9 @@ use cubecl::wgpu::{AutoCompiler, WgpuDevice, WgpuRuntime};
 use glam::{Quat, Vec3};
 
 use super::kernel::{
-    self, ANCHOR_FLOATS, CONTROL_ARMATURE, CONTROL_BACK_EMF, CONTROL_COUNT, CONTROL_DEAD_BAND, CONTROL_DELAY, CONTROL_FRICTION,
-    CONTROL_FRICTION_SPEED, CONTROL_KD, CONTROL_KP, CONTROL_MAX_DUTY, CONTROL_MAX_TORQUE, CONTROL_STALL,
-    LOAD_FLOATS, MODE_PD, MODE_SERVO, MODE_TORQUE, PARAM_CONTACT_DAMPING, PARAM_CONTACT_STIFFNESS, PARAM_COUNT, PARAM_DT,
+    self, ANCHOR_FLOATS, CONTROL_ARMATURE, CONTROL_BACK_EMF, CONTROL_BODY_MASS, CONTROL_COUNT, CONTROL_DEAD_BAND, CONTROL_DELAY, CONTROL_FRICTION,
+    CONTROL_FRICTION_SPEED, CONTROL_GRIP, CONTROL_KD, CONTROL_KP, CONTROL_LEG_MASS, CONTROL_MAX_DUTY, CONTROL_MAX_TORQUE, CONTROL_STALL,
+    LOAD_FLOATS, MODE_PD, MODE_SERVO, MODE_TORQUE, PARAM_CONTACT_DAMPING, PARAM_CONTACT_STIFFNESS, PARAM_CONTROL_STRIDE, PARAM_COUNT, PARAM_DT,
     PARAM_FRICTION, PARAM_FRICTION_DAMPING, PARAM_FRICTION_STIFFNESS, PARAM_GRAVITY, PARAM_GROUND, PARAM_JOINT_DAMPING,
     PARAM_LEG_DAMPING, PARAM_LEG_RADIUS, PARAM_LEG_STIFFNESS, PARAM_LIMIT_DAMPING, PARAM_LIMIT_STIFFNESS, TERRAIN_HEADER,
 };
@@ -27,6 +27,32 @@ pub type Gpu = WgpuRuntime<AutoCompiler>;
 
 /// Threads per workgroup.
 pub const WORKGROUP: u32 = 64;
+
+/// A `control` buffer without a controller: the design's masses and friction.
+const NO_CONTROL: [f32; CONTROL_COUNT] = {
+    let mut control = [0.0; CONTROL_COUNT];
+    control[CONTROL_GRIP] = 1.0;
+    control[CONTROL_BODY_MASS] = 1.0;
+    control[CONTROL_LEG_MASS] = 1.0;
+    control
+};
+
+/// `servo` as the kernel's `control` buffer, with sub-steps of `substep` s.
+pub(crate) fn servo_control(servo: &ServoModel, substep: f32) -> [f32; CONTROL_COUNT] {
+    let mut control = NO_CONTROL;
+    control[CONTROL_KP] = servo.kp;
+    control[CONTROL_KD] = servo.kd;
+    control[CONTROL_MAX_TORQUE] = servo.rated();
+    control[CONTROL_STALL] = servo.stall();
+    control[CONTROL_BACK_EMF] = servo.back_emf();
+    control[CONTROL_MAX_DUTY] = servo.max_duty;
+    control[CONTROL_DEAD_BAND] = servo.dead_band;
+    control[CONTROL_FRICTION] = servo.friction;
+    control[CONTROL_FRICTION_SPEED] = ServoModel::FRICTION_SPEED;
+    control[CONTROL_ARMATURE] = servo.armature;
+    control[CONTROL_DELAY] = (servo.delay / substep).round();
+    control
+}
 
 /// Gains of the PD controller that turns actions into torques
 /// (see `network/goal.typ` §3).
@@ -51,7 +77,7 @@ impl Default for PdGains {
 impl PdGains {
     /// The gains as the kernel's `control` buffer.
     fn control(&self) -> [f32; CONTROL_COUNT] {
-        let mut control = [0.0; CONTROL_COUNT];
+        let mut control = NO_CONTROL;
         control[CONTROL_KP] = self.kp;
         control[CONTROL_KD] = self.kd;
         control[CONTROL_MAX_TORQUE] = self.max_torque;
@@ -204,7 +230,7 @@ impl GpuSolver {
     pub fn step(&mut self, torques: &[f32]) {
         assert_eq!(torques.len(), self.count * self.topology.dofs, "one torque per degree of freedom per environment");
         let commands = self.client.create_from_slice(f32::as_bytes(torques));
-        self.launch(commands, [0.0; CONTROL_COUNT], MODE_TORQUE);
+        self.launch_shared(commands, NO_CONTROL, MODE_TORQUE);
     }
 
     /// Like [`step`](Self::step), but with actions in `[-1, 1]` that a PD
@@ -213,12 +239,12 @@ impl GpuSolver {
     pub fn step_pd(&mut self, actions: &[f32], gains: PdGains) {
         assert_eq!(actions.len(), self.count * self.topology.dofs, "one action per degree of freedom per environment");
         let commands = self.client.create_from_slice(f32::as_bytes(actions));
-        self.launch(commands, gains.control(), MODE_PD);
+        self.launch_shared(commands, gains.control(), MODE_PD);
     }
 
     /// Like [`step_pd`](Self::step_pd), with the actions already on the GPU.
     pub(crate) fn step_pd_handle(&mut self, actions: Handle, gains: PdGains) {
-        self.launch(actions, gains.control(), MODE_PD);
+        self.launch_shared(actions, gains.control(), MODE_PD);
     }
 
     /// Like [`step`](Self::step), but with target angles in rad for `servo`
@@ -232,22 +258,23 @@ impl GpuSolver {
     /// Like [`step_servo`](Self::step_servo), with the targets already on the GPU.
     pub(crate) fn step_servo_handle(&mut self, targets: Handle, servo: &ServoModel) {
         let substep = self.physics.time_step / self.physics.substeps as f32;
-        let mut control = [0.0f32; CONTROL_COUNT];
-        control[CONTROL_KP] = servo.kp;
-        control[CONTROL_KD] = servo.kd;
-        control[CONTROL_MAX_TORQUE] = servo.rated();
-        control[CONTROL_STALL] = servo.stall();
-        control[CONTROL_BACK_EMF] = servo.back_emf();
-        control[CONTROL_MAX_DUTY] = servo.max_duty;
-        control[CONTROL_DEAD_BAND] = servo.dead_band;
-        control[CONTROL_FRICTION] = servo.friction;
-        control[CONTROL_FRICTION_SPEED] = ServoModel::FRICTION_SPEED;
-        control[CONTROL_ARMATURE] = servo.armature;
-        control[CONTROL_DELAY] = (servo.delay / substep).round();
-        self.launch(targets, control, MODE_SERVO);
+        self.launch_shared(targets, servo_control(servo, substep), MODE_SERVO);
     }
 
-    fn launch(&mut self, commands: Handle, control: [f32; CONTROL_COUNT], mode: u32) {
+    /// Like [`step_servo_handle`](Self::step_servo_handle), but every
+    /// environment has its own servos, ground friction and masses:
+    /// `[count * CONTROL_COUNT]` in `controls`.
+    pub(crate) fn step_servos_handle(&mut self, targets: Handle, controls: Handle) {
+        self.launch(targets, controls, self.count, MODE_SERVO);
+    }
+
+    fn launch_shared(&mut self, commands: Handle, control: [f32; CONTROL_COUNT], mode: u32) {
+        let control = self.client.create_from_slice(f32::as_bytes(&control));
+        self.launch(commands, control, 1, mode);
+    }
+
+    /// `control` holds `controls` layouts: one for all, or one per environment.
+    fn launch(&mut self, commands: Handle, control: Handle, controls: usize, mode: u32) {
         let dofs = self.topology.dofs;
         let mut params = [0.0f32; PARAM_COUNT];
         params[PARAM_GRAVITY..PARAM_GRAVITY + 3].copy_from_slice(&self.gravity.to_array());
@@ -265,8 +292,8 @@ impl GpuSolver {
         params[PARAM_LIMIT_STIFFNESS] = physics.joint_limit_stiffness;
         params[PARAM_LIMIT_DAMPING] = physics.joint_limit_damping;
         params[PARAM_JOINT_DAMPING] = physics.joint_damping;
+        params[PARAM_CONTROL_STRIDE] = if controls > 1 { CONTROL_COUNT as f32 } else { 0.0 };
         let params = self.client.create_from_slice(f32::as_bytes(&params));
-        let control = self.client.create_from_slice(f32::as_bytes(&control));
 
         let bodies = self.topology.bodies;
         let groups = (self.count as u32).div_ceil(WORKGROUP);
@@ -281,7 +308,7 @@ impl GpuSolver {
                 BufferArg::from_raw_parts(self.topo_f.clone(), self.topology.floats.len()),
                 BufferArg::from_raw_parts(self.topo_u.clone(), self.topology.ints.len()),
                 BufferArg::from_raw_parts(params, PARAM_COUNT),
-                BufferArg::from_raw_parts(control, CONTROL_COUNT),
+                BufferArg::from_raw_parts(control, controls * CONTROL_COUNT),
                 BufferArg::from_raw_parts(self.terrain_header.clone(), TERRAIN_HEADER),
                 BufferArg::from_raw_parts(self.heights.clone(), self.heights_len),
                 BufferArg::from_raw_parts(self.terrain_index.clone(), self.count),

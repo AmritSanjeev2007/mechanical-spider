@@ -44,14 +44,16 @@ pub const PARAM_LEG_DAMPING: usize = 12;
 pub const PARAM_LIMIT_STIFFNESS: usize = 13;
 pub const PARAM_LIMIT_DAMPING: usize = 14;
 pub const PARAM_JOINT_DAMPING: usize = 15;
-pub const PARAM_COUNT: usize = 16;
+pub const PARAM_CONTROL_STRIDE: usize = 16; // 0: one `control` for all, else each environment has its own
+pub const PARAM_COUNT: usize = 17;
 
 /// What the commands of a step mean.
 pub const MODE_TORQUE: u32 = 0; // torques, in N·m
 pub const MODE_PD: u32 = 1; // actions in [-1, 1], for a PD controller
 pub const MODE_SERVO: u32 = 2; // target angles in rad, for the servo model
 
-/// Layout of the `control` buffer: the PD controller's gains.
+/// Layout of the `control` buffer: the PD controller's gains, once for all
+/// environments or once for each (see [`PARAM_CONTROL_STRIDE`]).
 /// Torque `τ = clamp(K_p (θ* − θ) − K_d θ̇, ±τ_max)`.
 /// In [`MODE_SERVO`] it holds the [`ServoModel`](super::ServoModel) instead,
 /// its gains in the same places.
@@ -66,7 +68,10 @@ pub const CONTROL_FRICTION: usize = 7; // N·m
 pub const CONTROL_FRICTION_SPEED: usize = 8; // rad/s
 pub const CONTROL_ARMATURE: usize = 9; // kg·m²; 0 without a servo
 pub const CONTROL_DELAY: usize = 10; // sub-steps
-pub const CONTROL_COUNT: usize = 11;
+pub const CONTROL_GRIP: usize = 11; // ground friction, as a share of `params[PARAM_FRICTION]`
+pub const CONTROL_BODY_MASS: usize = 12; // mass of the head and what is fixed to it, as a share of the design's
+pub const CONTROL_LEG_MASS: usize = 13; // the same for everything else
+pub const CONTROL_COUNT: usize = 14;
 
 /// Per joint in the `load` buffer, over the last servo step:
 pub const LOAD_SQUARE: usize = 0; // mean of the motor torque squared, (N·m)²
@@ -294,42 +299,56 @@ pub fn terrain_sample(header: &[f32], heights: &[f32], offset: usize, x: f32, y:
 }
 
 /// How far a sphere of `radius` at `centre` sinks into the terrain
-/// (`fbd.typ`, "Probing the ground"): the terrain's tangent plane is read at
-/// the centre and at four points around it (`+x`, `-x`, `+y`, `-y`, one
-/// radius out), and the deepest wins. Returns (depth, normal, point), with
-/// `point` the centre projected onto the winning plane.
+/// (`fbd.typ`, "Probing the ground"). The deepest of five contacts wins:
+///
+/// * the ground under the centre, taken as its tangent plane. A plane read off
+///   one grid cell says nothing about the ground beyond that cell, so when the
+///   sphere is large or high enough to touch the plane outside it, the ground
+///   straight below counts as a point instead;
+/// * four points of the ground around it (`+x`, `-x`, `+y`, `-y`, at 0.7 of the
+///   radius). Ground that rises above the centre there is a wall, touched at
+///   the centre's height.
+///
+/// Returns (depth, normal, point), with `point` where it touches.
 #[cube]
 pub fn ground_probe(header: &[f32], heights: &[f32], offset: usize, centre: &V3, radius: f32) -> (f32, V3, V3) {
-    let mut best_depth = radius - 1.0e30; // below any real depth (a plain literal would be compile-time)
+    let cell = f32::min(header[TERRAIN_CELL], header[TERRAIN_CELL + 1]);
+    let (below, normal) = terrain_sample(header, heights, offset, centre.x, centre.y);
+    let gap = centre.z - below;
+    let across = f32::sqrt(f32::max(1.0 - normal.z * normal.z, 0.0));
+    let mut best_depth = radius - gap;
     let mut best_normal = v3(0.0, 0.0, 1.0);
-    let mut best_point = v_copy(centre);
-    for k in 0..5u32 {
+    if gap * normal.z * across <= cell {
+        best_depth = radius - gap * normal.z;
+        v_set(&mut best_normal, &normal);
+    }
+    let out = 0.7 * radius;
+    for k in 0..4u32 {
         let mut dx = 0.0;
         let mut dy = 0.0;
+        if k == 0 {
+            dx = out;
+        }
         if k == 1 {
-            dx = radius;
+            dx = -out;
         }
         if k == 2 {
-            dx = -radius;
+            dy = out;
         }
         if k == 3 {
-            dy = radius;
+            dy = -out;
         }
-        if k == 4 {
-            dy = -radius;
-        }
-        let x = centre.x + dx;
-        let y = centre.y + dy;
-        let (height, normal) = terrain_sample(header, heights, offset, x, y);
-        let surface = v3(x, y, height);
-        let depth = v_dot(&v_sub(&surface, centre), &normal) + radius;
+        let (height, _normal) = terrain_sample(header, heights, offset, centre.x + dx, centre.y + dy);
+        let up = f32::max(centre.z - height, 0.0);
+        let distance = f32::sqrt(out * out + up * up);
+        let depth = radius - distance;
         if depth > best_depth {
             best_depth = depth;
-            v_set(&mut best_normal, &normal);
-            let point = v_add(centre, &v_scale(&normal, depth - radius));
-            v_set(&mut best_point, &point);
+            let away = v3(-dx / distance, -dy / distance, up / distance);
+            v_set(&mut best_normal, &away);
         }
     }
+    let best_point = v_add(centre, &v_scale(&best_normal, best_depth - radius));
     (best_depth, best_normal, best_point)
 }
 
@@ -396,15 +415,16 @@ pub fn step_kernel(
         }
 
         let gravity = v3(params[PARAM_GRAVITY], params[PARAM_GRAVITY + 1], params[PARAM_GRAVITY + 2]);
-        let friction = params[PARAM_FRICTION];
+        let mine = env * (params[PARAM_CONTROL_STRIDE] as usize); // where this environment's control starts
+        let friction = params[PARAM_FRICTION] * control[mine + CONTROL_GRIP];
         let ground_on = params[PARAM_GROUND] > 0.5;
         let dt = params[PARAM_DT];
         let terrain_offset = (terrain_index[env] as usize)
             * (terrain_header[TERRAIN_COLUMNS] as usize)
             * (terrain_header[TERRAIN_ROWS] as usize);
-        let kp = control[CONTROL_KP];
-        let kd = control[CONTROL_KD];
-        let max_torque = control[CONTROL_MAX_TORQUE];
+        let kp = control[mine + CONTROL_KP];
+        let kd = control[mine + CONTROL_KD];
+        let max_torque = control[mine + CONTROL_MAX_TORQUE];
         let mut effort_sum = 0.0f32;
         let contact_stiffness = params[PARAM_CONTACT_STIFFNESS];
         let contact_damping = params[PARAM_CONTACT_DAMPING];
@@ -660,7 +680,7 @@ pub fn step_kernel(
                 }
                 if mode == MODE_SERVO {
                     // The target sent `delay` sub-steps ago (at most two steps).
-                    let delay = control[CONTROL_DELAY];
+                    let delay = control[mine + CONTROL_DELAY];
                     let now = substep as f32;
                     if now < delay {
                         command = sent[env * dofs * 2 + k];
@@ -669,15 +689,15 @@ pub fn step_kernel(
                         command = sent[env * dofs * 2 + dofs + k];
                     }
                     let mut error = command - angle;
-                    if f32::abs(error) < control[CONTROL_DEAD_BAND] {
+                    if f32::abs(error) < control[mine + CONTROL_DEAD_BAND] {
                         error = 0.0;
                     }
-                    let most = control[CONTROL_MAX_DUTY];
+                    let most = control[mine + CONTROL_MAX_DUTY];
                     let duty = f32::clamp(kp * error - kd * rate, -most, most);
-                    let stall = control[CONTROL_STALL];
-                    let motor = stall * duty - control[CONTROL_BACK_EMF] * rate;
-                    let friction_share = f32::clamp(rate / control[CONTROL_FRICTION_SPEED], -1.0, 1.0);
-                    command = motor - control[CONTROL_FRICTION] * friction_share;
+                    let stall = control[mine + CONTROL_STALL];
+                    let motor = stall * duty - control[mine + CONTROL_BACK_EMF] * rate;
+                    let friction_share = f32::clamp(rate / control[mine + CONTROL_FRICTION_SPEED], -1.0, 1.0);
+                    command = motor - control[mine + CONTROL_FRICTION] * friction_share;
 
                     effort_sum += (motor / max_torque) * (motor / max_torque);
                     let l = (env * dofs + k) * LOAD_FLOATS;
@@ -685,7 +705,7 @@ pub fn step_kernel(
                     load[l + LOAD_PEAK] = f32::max(load[l + LOAD_PEAK], f32::abs(motor));
                     load[l + LOAD_USE] = f32::max(load[l + LOAD_USE], f32::abs(duty) / most);
                     // The rotor, seen through the gears.
-                    mass[(6 + k) * nv + 6 + k] = control[CONTROL_ARMATURE];
+                    mass[(6 + k) * nv + 6 + k] = control[mine + CONTROL_ARMATURE];
                 }
                 rhs[6 + k] = command - params[PARAM_JOINT_DAMPING] * rate + limit;
             }
@@ -732,9 +752,10 @@ pub fn step_kernel(
                 // Two parts: the ball itself, and the stick from its parent (none for the head).
                 for part in 0..2 {
                     let at = b * BODY_FLOATS + BODY_PARTS + part * PART_FLOATS;
-                    let m = topo_f[at];
+                    let share = if b == 0 { control[mine + CONTROL_BODY_MASS] } else { control[mine + CONTROL_LEG_MASS] };
+                    let m = topo_f[at] * share;
                     if m > 0.0 {
-                        let diagonal = v3(topo_f[at + 1], topo_f[at + 2], topo_f[at + 3]);
+                        let diagonal = v3(topo_f[at + 1] * share, topo_f[at + 2] * share, topo_f[at + 3] * share);
                         let offset = v3(topo_f[at + 4], topo_f[at + 5], topo_f[at + 6]);
                         let center = v_add(&p, &q_rotate(&f, &offset));
 

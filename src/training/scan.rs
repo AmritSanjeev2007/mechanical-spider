@@ -29,6 +29,10 @@ pub struct HeightScan {
     /// Offsets of the scan points along the heading and to its left, `[1, side²]`.
     forward: Tensor<2>,
     left: Tensor<2>,
+    /// The network gets `gain * (height − head + offset)`, so that the values
+    /// are of ordinary size for a small robot too.
+    pub offset: f32,
+    pub gain: f32,
 }
 
 impl HeightScan {
@@ -55,6 +59,7 @@ impl HeightScan {
             }
         }
         let n = heights.len();
+        assert!(n < 1 << 24, "point numbers are worked out in f32, exact only up to 2^24");
         Self {
             side,
             spacing,
@@ -65,6 +70,8 @@ impl HeightScan {
             half: terrains[0].size() / 2.0,
             forward: Tensor::from_data(TensorData::new(forward, [1, side * side]), device),
             left: Tensor::from_data(TensorData::new(left, [1, side * side]), device),
+            offset: 0.0,
+            gain: 1.0,
         }
     }
 
@@ -110,7 +117,7 @@ impl HeightScan {
         let top = h01.clone() + (h11 - h01) * u;
         let heights = bottom.clone() + (top - bottom) * v;
 
-        (heights - z).reshape([m, 1, self.side, self.side])
+        ((heights - z + self.offset) * self.gain).reshape([m, 1, self.side, self.side])
     }
 }
 

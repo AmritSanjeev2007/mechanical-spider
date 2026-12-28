@@ -1,9 +1,8 @@
 //! The design's walking cases, run in the full physics.
 //!
 //! The design was checked with a quasi-static MATLAB model
-//! (`Design/model/spider_analysis.m`): twelve cases, all at the lowest
-//! battery voltage, of which 0.12 m/s must fail. [`run_all`] walks the same
-//! cases in the GPU simulation, with the servo model and the real
+//! (`Design/model/spider_analysis.m`): twelve cases, all at
+//! 5.7 V. [`run_all`] walks the same cases in the GPU simulation, with the servo model and the real
 //! controller, and measures what the MATLAB model could only assume.
 
 use glam::{Vec2, Vec3};
@@ -65,55 +64,43 @@ impl TrialResult {
     }
 }
 
-/// The voltage the design was checked at: a 3S battery about to be cut off.
-pub const LOW_BATTERY: f32 = 10.5;
+/// The voltage the design was checked at: the 6 V regulator less the cables' drop.
+pub const LOW_SUPPLY: f32 = 5.7;
 /// Steps left out while the robot starts walking, and steps measured.
 const SETTLE: usize = 200;
 const MEASURE: usize = 600;
 
-/// The eleven cases the design passed, in its order.
+/// The cases the design passed (0.06 m/s left out: the controller stops at 0.05), in its order.
 pub fn passing() -> Vec<Trial> {
     let tetrapod = |vx, vy, w| WalkCommand { frequency: 0.4, ..WalkCommand::walk(vx, vy, w) };
     let ripple = |vx, vy, w| WalkCommand { gait: Gait::Ripple, ..tetrapod(vx, vy, w) };
+    // Uphill a lower step slips back less.
+    let low = |command| WalkCommand { step_height: 0.010, ..command };
     let flat = |name, command| Trial { name, command, slope: 0.0, uphill: Vec2::X };
     let hill = |name, command, degrees: f32, uphill| Trial { name, command, slope: degrees.to_radians(), uphill };
     vec![
         flat("Stand", tetrapod(0.0, 0.0, 0.0)),
-        flat("Tetrapod 0.06 m/s", tetrapod(0.06, 0.0, 0.0)),
-        flat("Tetrapod 0.10 m/s (top speed)", tetrapod(0.10, 0.0, 0.0)),
-        flat("Tetrapod sideways 0.08 m/s", tetrapod(0.0, 0.08, 0.0)),
+        flat("Tetrapod 0.03 m/s", tetrapod(0.03, 0.0, 0.0)),
+        flat("Tetrapod 0.05 m/s (top speed)", tetrapod(0.05, 0.0, 0.0)),
+        flat("Tetrapod sideways 0.04 m/s", tetrapod(0.0, 0.04, 0.0)),
         flat("Tetrapod turning 0.5 rad/s", tetrapod(0.0, 0.0, 0.5)),
-        flat("Ripple 0.04 m/s", ripple(0.04, 0.0, 0.0)),
-        hill("Ripple up 20 deg, 0.03 m/s", ripple(0.03, 0.0, 0.0), 20.0, Vec2::X),
-        hill("Ripple across 20 deg, 0.03 m/s", ripple(0.03, 0.0, 0.0), 20.0, Vec2::Y),
-        hill("Tetrapod up 15 deg, 0.06 m/s", tetrapod(0.06, 0.0, 0.0), 15.0, Vec2::X),
-        flat("Crouched (90 mm) 0.06 m/s", WalkCommand { height: 0.090, ..tetrapod(0.06, 0.0, 0.0) }),
-        flat("Tall (135 mm) 0.06 m/s", WalkCommand { height: 0.135, ..tetrapod(0.06, 0.0, 0.0) }),
+        flat("Ripple 0.02 m/s", ripple(0.02, 0.0, 0.0)),
+        hill("Ripple up 20 deg, 0.015 m/s", low(ripple(0.015, 0.0, 0.0)), 20.0, Vec2::X),
+        hill("Ripple across 20 deg, 0.015 m/s", low(ripple(0.015, 0.0, 0.0)), 20.0, Vec2::Y),
+        hill("Tetrapod up 15 deg, 0.03 m/s", low(tetrapod(0.03, 0.0, 0.0)), 15.0, Vec2::X),
+        flat("Crouched (55 mm) 0.03 m/s", WalkCommand { height: 0.055, ..tetrapod(0.03, 0.0, 0.0) }),
+        flat("Tall (70 mm) 0.03 m/s", WalkCommand { height: 0.070, ..tetrapod(0.03, 0.0, 0.0) }),
     ]
 }
 
-/// The case that is too fast for the servos: 0.12 m/s with the full step
-/// height, which the controller's own limits would not allow.
-pub fn too_fast(design: &RobotDesign) -> (WalkConfig, Trial) {
-    let mut config = WalkConfig::new(design.clone());
-    config.tetrapod_limits[0] = 0.12;
-    config.duty[1] = config.duty[0];
-    config.lift_acceleration = f32::INFINITY;
-    let command = WalkCommand { frequency: 0.4, ..WalkCommand::walk(0.12, 0.0, 0.0) };
-    (config, Trial { name: "Tetrapod 0.12 m/s (should fail)", command, slope: 0.0, uphill: Vec2::X })
-}
-
-/// Runs every case, the failing one last.
+/// Runs every case.
 pub fn run_all(design: &RobotDesign) -> Vec<TrialResult> {
-    let mut results = run(&WalkConfig::new(design.clone()), &passing(), LOW_BATTERY);
-    let (config, trial) = too_fast(design);
-    results.extend(run(&config, &[trial], LOW_BATTERY));
-    results
+    run(&WalkConfig::new(design.clone()), &passing(), LOW_SUPPLY)
 }
 
 /// Runs `trials` side by side, one robot each, with servos on `voltage`.
 pub fn run(config: &WalkConfig, trials: &[Trial], voltage: f32) -> Vec<TrialResult> {
-    let grid = Grid::new(Vec2::splat(6.0), 0.1);
+    let grid = Grid::new(Vec2::splat(4.0), 0.1);
     let terrains: Vec<HeightField> =
         trials.iter().map(|t| Generator::Slope { uphill: t.uphill, angle: t.slope }.generate(&grid)).collect();
     let mut simulation = WalkSimulation::new(config.clone(), trials.len(), &terrains, voltage);
@@ -211,7 +198,7 @@ impl Meter {
             leg_gap: self.leg_gap,
             tilt: self.tilt,
             height: self.height,
-            fell: !(self.height[0] > 0.06 && self.tilt < 0.5),
+            fell: !(self.height[0] > 0.035 && self.tilt < 0.5),
         }
     }
 }

@@ -23,11 +23,13 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 
 use crate::gpu_physics::SpiderMech;
+use crate::robot::RobotDesign;
 use crate::terrain::{Generator, Grid, HeightField};
 
-use super::env_kernel::{DONE_NO, DONE_TIME_OUT, FINISHED_FLAG, FINISHED_FLOATS, FINISHED_MEAN_HEIGHT, FINISHED_OUTCOME, FINISHED_RETURN, OBSERVATION, SCAN_POSE};
-use super::environment::{EnvConfig, GpuEnvironment, Observation};
+use super::env_kernel::{DONE_NO, DONE_TIME_OUT, FINISHED_FLAG, FINISHED_FLOATS, FINISHED_MEAN_HEIGHT, FINISHED_OUTCOME, FINISHED_RETURN, SCAN_POSE};
+use super::environment::{EnvConfig, Environment, GpuEnvironment, Observation};
 use super::model::{ActorCritic, ModelConfig};
+use super::planner::{self, PlannerConfig, PlannerEnvironment, MAP_SIDE};
 use super::scan::HeightScan;
 use super::winners::{Winner, WinnerRecorder};
 
@@ -49,6 +51,8 @@ pub struct TrainConfig {
     pub value_weight: f32,
     pub entropy_weight: f32,
     pub max_gradient_norm: f32,
+    /// Starting exploration spread σ of the actions.
+    pub initial_std: f32,
     /// Height scan: this many times the spider's wingspan across...
     pub scan_scale: f32,
     /// ...with points this far apart, in m (the terrains' spacing).
@@ -74,6 +78,7 @@ impl Default for TrainConfig {
             value_weight: 1.0,
             entropy_weight: 0.005,
             max_gradient_norm: 1.0,
+            initial_std: 0.5,
             scan_scale: 1.5,
             scan_spacing: 0.05,
             terrain_size: 20.0,
@@ -99,6 +104,16 @@ pub fn curriculum_terrain(level: usize, levels: usize, size: f32, spacing: f32, 
         Generator::Noise { amplitude: 0.05 * f, wavelength: 0.5, octaves: 4, roughness: 0.5, seed: seed + 1 },
     ])
     .generate(&grid)
+}
+
+/// The planner's height map on `terrains`: [`MAP_SIDE`] points across, zero
+/// on level ground under a robot standing at its nominal height, 1 for ground
+/// 2 cm higher.
+pub fn planner_map(terrains: &[HeightField], design: &RobotDesign, spacing: f32, device: &Device) -> HeightScan {
+    let mut map = HeightScan::new(terrains, MAP_SIDE, spacing, device);
+    map.offset = design.stance.hip_plane_height_above_foot_centre + design.foot.radius;
+    map.gain = 50.0;
+    map
 }
 
 /// Where the normaliser of the policy file `policy` is saved:
@@ -191,7 +206,7 @@ struct Rollout {
 pub struct Trainer {
     pub config: TrainConfig,
     pub terrains: Vec<HeightField>,
-    environment: GpuEnvironment,
+    environment: Box<dyn Environment>,
     scan: HeightScan,
     model: ActorCritic,
     optimizer: ModuleOptimizer,
@@ -204,6 +219,8 @@ pub struct Trainer {
     iteration: usize,
     total_steps: u64,
     actions: usize,
+    /// Values per spider in an observation, without the height scan.
+    observed: usize,
 }
 
 impl Trainer {
@@ -219,13 +236,36 @@ impl Trainer {
         let round_steps = env_config.max_steps as usize;
         let environment = GpuEnvironment::new(config.environments, &terrains, env_config, config.seed);
         let scan = HeightScan::for_spider(&SpiderMech::demo(), config.scan_scale, &terrains, config.scan_spacing, &device);
+        Self::with_environment(config, Box::new(environment), scan, terrains, round_steps, device)
+    }
+
+    /// A trainer of the planner network for the robot `design`, on the
+    /// planner's terrains (see [`planner::terrains`]).
+    pub fn for_planner(config: TrainConfig, planner_config: PlannerConfig, design: RobotDesign, terrains: Vec<HeightField>) -> Self {
+        let device = Device::default().autodiff();
+        let round_steps = planner_config.max_steps as usize;
+        let scan = planner_map(&terrains, &design, config.scan_spacing, &device);
+        let environment = PlannerEnvironment::new(design, config.environments, &terrains, planner_config, config.seed);
+        Self::with_environment(config, Box::new(environment), scan, terrains, round_steps, device)
+    }
+
+    fn with_environment(
+        config: TrainConfig,
+        environment: Box<dyn Environment>,
+        scan: HeightScan,
+        terrains: Vec<HeightField>,
+        round_steps: usize,
+        device: Device,
+    ) -> Self {
         let actions = environment.action_count();
-        let model = ModelConfig::new(OBSERVATION, scan.side, actions).init(&device);
+        let observed = environment.observation_count();
+        let model = ModelConfig::new(observed, scan.side, actions).with_initial_std(config.initial_std).init(&device);
         let optimizer =
             AdamConfig::new().with_grad_clipping(Some(GradientClippingConfig::Norm(config.max_gradient_norm))).init();
         let observation = environment.observe();
-        let recorder = WinnerRecorder::new(config.environments, environment.pose_len(), round_steps, &observation);
-        let mut normalizer = Normalizer::new(OBSERVATION);
+        let recorder =
+            WinnerRecorder::new(config.environments, environment.pose_len(), round_steps, environment.steps_per_second(), &observation);
+        let mut normalizer = Normalizer::new(observed);
         normalizer.update(&observation.body);
         Self {
             rng: StdRng::seed_from_u64(config.seed),
@@ -243,6 +283,7 @@ impl Trainer {
             iteration: 0,
             total_steps: 0,
             actions,
+            observed,
         }
     }
 
@@ -275,7 +316,7 @@ impl Trainer {
             success_rate: mean(&|e| (e[FINISHED_OUTCOME] == 1.0) as u8 as f32),
             fall_rate: mean(&|e| (e[FINISHED_OUTCOME] == 2.0) as u8 as f32),
             mean_height: mean(&|e| e[FINISHED_MEAN_HEIGHT]),
-            mean_level: self.observation.terrain_index.iter().map(|&l| l as f32).sum::<f32>()
+            mean_level: self.observation.terrain_index.iter().map(|&l| self.environment.level(l as usize) as f32).sum::<f32>()
                 / self.observation.terrain_index.len() as f32,
             policy_loss,
             value_loss,
@@ -286,16 +327,19 @@ impl Trainer {
         (report, winners)
     }
 
-    /// Most spiders or transitions sent through the networks at once. Each 127 × 127
-/// scan sample makes a dozen temporary tensors of 16 129 values per row, so a
-/// larger batch overflows GPU buffers (wgpu caps a single buffer, often at
-/// 128 MB or 2 GB, and the card's memory runs out soon after).
-const CHUNK: usize = 512;
+    /// Most spiders or transitions sent through the networks at once. Each
+    /// scan sample makes a dozen temporary tensors of its `side²` values per
+    /// row, so a larger batch overflows GPU buffers (wgpu caps a single buffer,
+    /// often at 128 MB or 2 GB, and the card's memory runs out soon after).
+    /// That is 512 rows of the demo spider's 127 × 127 scan.
+    fn chunk(&self) -> usize {
+        (512 * 127 * 127 / (self.scan.side * self.scan.side)).clamp(1, 4096)
+    }
 
-/// Body observations (normalised) and scan inputs as tensors on `device`.
+    /// Body observations (normalised) and scan inputs as tensors on `device`.
     fn inputs(&self, body: &[f32], scan_poses: &[f32], levels: &[f32], device: &Device) -> (Tensor<2>, Tensor<4>) {
         let n = levels.len();
-        let body = Tensor::from_data(TensorData::new(body.to_vec(), [n, OBSERVATION]), device);
+        let body = Tensor::from_data(TensorData::new(body.to_vec(), [n, self.observed]), device);
         let poses = Tensor::from_data(TensorData::new(scan_poses.to_vec(), [n, SCAN_POSE]), device);
         let levels = Tensor::from_data(TensorData::new(levels.to_vec(), [n]), device);
         (body, self.scan.sample(poses, levels, device))
@@ -306,6 +350,7 @@ const CHUNK: usize = 512;
         let device = self.device.clone().inner();
         let n = self.config.environments;
         let a = self.actions;
+        let chunk = self.chunk();
         let mut rollout = Rollout::default();
         let mut finished = Vec::new();
         let mut winners = Vec::new();
@@ -317,10 +362,10 @@ const CHUNK: usize = 512;
             let levels: Vec<f32> = self.observation.terrain_index.iter().map(|&l| l as f32).collect();
             let mut means = Vec::new();
             let mut values: Vec<f32> = Vec::with_capacity(n);
-            for start in (0..n).step_by(Self::CHUNK) {
-                let end = (start + Self::CHUNK).min(n);
+            for start in (0..n).step_by(chunk) {
+                let end = (start + chunk).min(n);
                 let (body_t, scan_t) = self.inputs(
-                    &body[start * OBSERVATION..end * OBSERVATION],
+                    &body[start * self.observed..end * self.observed],
                     &self.observation.scan_poses[start * SCAN_POSE..end * SCAN_POSE],
                     &levels[start..end],
                     &device,
@@ -370,10 +415,10 @@ const CHUNK: usize = 512;
 
         let body = self.normalizer.apply(&self.observation.body);
         let levels: Vec<f32> = self.observation.terrain_index.iter().map(|&l| l as f32).collect();
-        for start in (0..n).step_by(Self::CHUNK) {
-            let end = (start + Self::CHUNK).min(n);
+        for start in (0..n).step_by(chunk) {
+            let end = (start + chunk).min(n);
             let (body_t, scan_t) = self.inputs(
-                &body[start * OBSERVATION..end * OBSERVATION],
+                &body[start * self.observed..end * self.observed],
                 &self.observation.scan_poses[start * SCAN_POSE..end * SCAN_POSE],
                 &levels[start..end],
                 &device,
@@ -416,6 +461,7 @@ const CHUNK: usize = 512;
         let mut order: Vec<usize> = (0..total).collect();
         let (mut policy_losses, mut value_losses, mut kls) = (Vec::new(), Vec::new(), Vec::new());
         let a = self.actions;
+        let chunk = self.chunk();
 
         for _ in 0..self.config.epochs {
             order.shuffle(&mut self.rng);
@@ -424,14 +470,14 @@ const CHUNK: usize = 512;
                 // to the minibatch's, since each chunk's loss is weighted by its share.
                 let mut accumulator = GradientsAccumulator::<ActorCritic>::new();
                 let (mut policy_sum, mut value_sum, mut kl_sum) = (0.0, 0.0, 0.0);
-                for indices in minibatch.chunks(Self::CHUNK) {
+                for indices in minibatch.chunks(chunk) {
                     let share = indices.len() as f32 / minibatch.len() as f32;
                     let rows = |data: &[f32], width: usize| -> Vec<f32> {
                         indices.iter().flat_map(|&i| data[i * width..(i + 1) * width].iter().copied()).collect()
                     };
                     let device = self.device.clone();
                     let (body, scan) = self.inputs(
-                        &rows(&rollout.body, OBSERVATION),
+                        &rows(&rollout.body, self.observed),
                         &rows(&rollout.scan_poses, SCAN_POSE),
                         &rows(&rollout.levels, 1),
                         &device,
@@ -512,6 +558,19 @@ mod tests {
         let mut trainer = Trainer::new(config, EnvConfig::default());
         let (report, _) = trainer.iterate();
         assert!(report.policy_loss.is_finite() && report.value_loss.is_finite(), "{report:?}");
+    }
+
+    #[test]
+    fn a_tiny_planner_run_learns_and_records() {
+        let config = TrainConfig { environments: 5, horizon: 4, epochs: 1, minibatches: 2, ..planner::train_config() };
+        let planner_config = PlannerConfig { levels: 1, max_steps: 4, ..PlannerConfig::default() };
+        let grounds = planner::terrains(1, 2.4, 0.01, 1);
+        let mut trainer = Trainer::for_planner(config, planner_config, RobotDesign::bundled(), grounds);
+        assert_eq!(trainer.scan_side(), MAP_SIDE);
+        let (report, winners) = trainer.iterate();
+        assert!(report.policy_loss.is_finite() && report.value_loss.is_finite(), "{report:?}");
+        assert_eq!((report.episodes, winners.len()), (5, 1));
+        assert_eq!(winners[0].steps_per_second, 10.0);
     }
 
     #[test]

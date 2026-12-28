@@ -1,7 +1,7 @@
 //! The tuning of the simulation that depends on the size of the robot: time
 //! step, ground contact, leg contact and joint limits.
 //!
-//! The demo spider (about 70 kg) and the real robot (2.6 kg) need very
+//! The demo spider (about 70 kg) and the real robot (0.71 kg) need very
 //! different contact springs, so these belong to a spider rather than being
 //! constants of the kernel. [`PhysicsParams::demo`] is made of the values in
 //! [`constants`](super::constants).
@@ -55,27 +55,28 @@ impl PhysicsParams {
     }
 
     /// For the real robot: 100 Hz steps (the walking controller's rate) of
-    /// 6 sub-steps. Twice as many give the same results in the walking tests.
+    /// 6 sub-steps.
     ///
-    /// Standing on four feet, each carries 6.3 N: 8 kN/m gives by 0.8 mm,
-    /// about what the TPU foot does. The servos' reflected rotor inertia
-    /// (see [`ServoModel::armature`](super::ServoModel::armature)) makes a
-    /// foot feel like at least 1 kg, so these springs are far from the
-    /// stability limit of the sub-step (about `4 m / dt²` = 1.4 MN/m).
+    /// Standing on four feet, each carries 1.7 N: 4 kN/m gives by 0.4 mm.
+    ///
+    /// The damping is limited by the sub-step. When the whole robot rocks or
+    /// yaws on its eight feet, each foot carries only about `m` = 0.02 kg of
+    /// it, and a damper above `2 m / dt` = 24 N·s/m feeds that motion instead
+    /// of stopping it: with 25 the standing robot crept round by itself.
     pub const fn robot() -> Self {
         Self {
             time_step: 0.01,
             substeps: 6,
-            contact_stiffness: 8_000.0,
-            contact_damping: 80.0,
-            friction_stiffness: 5_000.0,
-            friction_damping: 50.0,
+            contact_stiffness: 4_000.0,
+            contact_damping: 8.0,
+            friction_stiffness: 3_000.0,
+            friction_damping: 6.0,
             friction: 0.6,
-            leg_radius: 0.012,
-            leg_contact_stiffness: 5_000.0,
-            leg_contact_damping: 20.0,
-            joint_limit_stiffness: 60.0,
-            joint_limit_damping: 1.0,
+            leg_radius: 0.007,
+            leg_contact_stiffness: 2_000.0,
+            leg_contact_damping: 5.0,
+            joint_limit_stiffness: 10.0,
+            joint_limit_damping: 0.05,
             // The servo model has its own friction and back-EMF.
             joint_damping: 0.0,
         }

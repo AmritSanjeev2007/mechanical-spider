@@ -1,8 +1,9 @@
 //! The real robot: reads the design file and builds the simulated spider
 //! from it.
 //!
-//! The numbers live in `spider_design_params.json`, which the design's MATLAB
-//! model writes (`Design/model/export_params.m`). [`RobotDesign::load`] reads
+//! The numbers live in `Design/spider_design_params_v4.json`, which the
+//! design's MATLAB model writes: the half-size robot, 0.71 kg on 24 SCS0009
+//! servos. [`RobotDesign::load`] reads
 //! the one in the `Design` folder next to this repository if it is there, so
 //! a new design version needs no code change, and otherwise the copy bundled
 //! in `assets/`.
@@ -29,7 +30,7 @@ pub const LEGS: usize = 8;
 /// The copy of the design file kept in this repository.
 const BUNDLED: &str = include_str!("../assets/spider_design_params.json");
 /// Where the design's own file is, from the crate's folder.
-const DESIGN_FILE: &str = "../Design/spider_design_params.json";
+const DESIGN_FILE: &str = "../Design/spider_design_params_v4.json";
 
 /// The parts of the design file the simulation uses.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -97,11 +98,11 @@ pub struct Link {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Actuator {
-    #[serde(rename = "stall_torque_at_12V")]
+    #[serde(rename = "stall_torque_at_6V")]
     pub stall_torque: f32,
-    #[serde(rename = "rated_torque_at_12V")]
+    #[serde(rename = "rated_torque_at_6V")]
     pub rated_torque: f32,
-    #[serde(rename = "no_load_speed_at_12V")]
+    #[serde(rename = "no_load_speed_at_6V")]
     pub no_load_speed: f32,
     pub design_voltage_for_checks: f32,
 }
@@ -146,7 +147,7 @@ impl RobotDesign {
     /// The servo in every joint, on a supply of `voltage`.
     pub fn servo(&self, voltage: f32) -> ServoModel {
         let a = &self.actuator;
-        ServoModel::sts3215(a.stall_torque, a.no_load_speed, a.rated_torque, voltage)
+        ServoModel::scs0009(a.stall_torque, a.no_load_speed, a.rated_torque, voltage)
     }
 
     /// Radius of the sphere standing in for the body around its centre and
@@ -161,7 +162,7 @@ impl RobotDesign {
         let m = &self.mass;
         let height = self.stance.hip_plane_height_above_foot_centre + self.foot.radius;
         let i = &m.body_inertia_about_com;
-        // The products of inertia are under 0.4 % of the moments: left out.
+        // The products of inertia are under 5 % of the moments: left out.
         let body = MassProperties {
             mass: m.body_incl_coxa_servos_battery_electronics,
             local_inertia: Mat3::from_diagonal(Vec3::new(i[0][0], i[1][1], i[2][2])),
@@ -185,9 +186,9 @@ impl RobotDesign {
             let coxa = Joint::new(coxa_rest, self.legs.coxa_length, SwingLimit::hinge_z(range(limits.coxa)));
             let femur = Joint::new(Quat::IDENTITY, self.legs.femur_length, SwingLimit::hinge_x(range(limits.femur)));
             let tibia = Joint::new(Quat::IDENTITY, self.legs.tibia_length, SwingLimit::hinge_x(range(limits.knee)));
-            // The joints' own housings are about 3 cm across.
-            let coxa = spider.attach_bone(hip_ball, coxa, link(&m.links.coxa, self.legs.coxa_length, 0.015, false));
-            let femur = spider.attach_bone(coxa, femur, link(&m.links.femur, self.legs.femur_length, 0.015, true));
+            // The joints' own housings are about 2 cm across.
+            let coxa = spider.attach_bone(hip_ball, coxa, link(&m.links.coxa, self.legs.coxa_length, 0.010, false));
+            let femur = spider.attach_bone(coxa, femur, link(&m.links.femur, self.legs.femur_length, 0.010, true));
             spider.attach_bone(femur, tibia, link(&m.links.tibia, self.legs.tibia_length, self.foot.radius, true));
         }
         spider.set_joint_angles(&self.nominal_angles());

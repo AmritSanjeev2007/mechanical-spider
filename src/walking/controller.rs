@@ -103,14 +103,14 @@ pub const CONFIG_FLOATS: usize = CFG_LEGS + LEGS * CFG_LEG_FLOATS;
 /// Speeds below this count as standing still, in m/s.
 const STILL: f32 = 0.002;
 /// A standing foot farther than this from its nominal place takes a step, in m.
-const DISPLACED: f32 = 0.006;
+const DISPLACED: f32 = 0.004;
 /// Range the foot's height below the hip plane is kept in, in m.
-const FOOT_LOW: f32 = -0.19;
-const FOOT_HIGH: f32 = -0.03;
+const FOOT_LOW: f32 = -0.100;
+const FOOT_HIGH: f32 = -0.018;
 /// A landing height read from the map may differ this much from the plane of the standing feet, in m.
-const MAX_STEP: f32 = 0.06;
+const MAX_STEP: f32 = 0.035;
 /// Most the stance targets may lead the measured feet, in m.
-const MAX_LEAD: f32 = 0.02;
+const MAX_LEAD: f32 = 0.012;
 const TAU: f32 = std::f32::consts::TAU;
 
 /// Position of a foot in its hip's frame (x along the leg's rest direction)
@@ -265,7 +265,7 @@ pub fn walk_step(
     my *= inv;
     mz *= inv;
     mg *= inv;
-    sag = f32::clamp(sag * inv, 0.0, 0.01);
+    sag = f32::clamp(sag * inv, 0.0, 0.005);
     state[s0 + ST_SAG] = sag;
 
     let mut xx = 0.0f32;
@@ -290,7 +290,7 @@ pub fn walk_step(
     let determinant = xx * yy - xy * xy;
     let mut slope_x = 0.0f32;
     let mut slope_y = 0.0f32;
-    if determinant > 1e-6 {
+    if determinant > 1e-7 {
         slope_x = (xz * yy - yz * xy) / determinant;
         slope_y = (yz * xx - xz * xy) / determinant;
     }

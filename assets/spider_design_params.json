@@ -1,5 +1,5 @@
 {
-  "status": "Design v3, 2026-12-23. Masses from the Inventor parts (PETG at 75 % fill) and datasheets; still estimates until the parts are weighed. Joint limits are design limits, to be measured on the built robot.",
+  "status": "Design v4, 2026-12-24. Masses from the Inventor parts (PETG at 75 % fill) and datasheets; still estimates until the parts are weighed. Joint limits are design limits, to be measured on the built robot.",
   "units": "SI: m, kg, s, rad, N, N*m. Body frame: x forward, y left, z up; origin at the centre of the hip plane (plane of the femur axes).",
   "legs": {
     "dof": "3 per leg: coxa yaw (about body z), femur pitch, knee pitch. Analytic IK, knee-up branch.",
@@ -13,90 +13,90 @@
       "R3",
       "R4"
     ],
-    "coxa_length": 0.05,
-    "femur_length": 0.09,
-    "tibia_length": 0.12,
+    "coxa_length": 0.028,
+    "femur_length": 0.05,
+    "tibia_length": 0.066,
     "length_note": "coxa: yaw axis to femur axis (horizontal, at hip-plane height); femur: femur axis to knee axis; tibia: knee axis to the centre of the foot sphere.",
     "hips": [
       {
         "name": "L1",
         "yaw_axis_position": [
-          0.09,
-          0.06,
+          0.054,
+          0.036,
           0
         ],
-        "rest_yaw": 0.6108652381980153,
-        "rest_yaw_deg": 35
+        "rest_yaw": 0.55850536063818546,
+        "rest_yaw_deg": 32
       },
       {
         "name": "L2",
         "yaw_axis_position": [
-          0.03,
-          0.06,
+          0.018,
+          0.036,
           0
         ],
-        "rest_yaw": 1.2217304763960306,
-        "rest_yaw_deg": 70
+        "rest_yaw": 1.3089969389957472,
+        "rest_yaw_deg": 75
       },
       {
         "name": "L3",
         "yaw_axis_position": [
-          -0.03,
-          0.06,
+          -0.018,
+          0.036,
           0
         ],
-        "rest_yaw": 1.9198621771937625,
-        "rest_yaw_deg": 110
+        "rest_yaw": 1.8325957145940461,
+        "rest_yaw_deg": 105.00000000000001
       },
       {
         "name": "L4",
         "yaw_axis_position": [
-          -0.09,
-          0.06,
+          -0.054,
+          0.036,
           0
         ],
-        "rest_yaw": 2.530727415391778,
-        "rest_yaw_deg": 145
+        "rest_yaw": 2.5830872929516078,
+        "rest_yaw_deg": 148
       },
       {
         "name": "R1",
         "yaw_axis_position": [
-          0.09,
-          -0.06,
+          0.054,
+          -0.036,
           0
         ],
-        "rest_yaw": -0.6108652381980153,
-        "rest_yaw_deg": -35
+        "rest_yaw": -0.55850536063818546,
+        "rest_yaw_deg": -32
       },
       {
         "name": "R2",
         "yaw_axis_position": [
-          0.03,
-          -0.06,
+          0.018,
+          -0.036,
           0
         ],
-        "rest_yaw": -1.2217304763960306,
-        "rest_yaw_deg": -70
+        "rest_yaw": -1.3089969389957472,
+        "rest_yaw_deg": -75
       },
       {
         "name": "R3",
         "yaw_axis_position": [
-          -0.03,
-          -0.06,
+          -0.018,
+          -0.036,
           0
         ],
-        "rest_yaw": -1.9198621771937625,
-        "rest_yaw_deg": -110
+        "rest_yaw": -1.8325957145940461,
+        "rest_yaw_deg": -105.00000000000001
       },
       {
         "name": "R4",
         "yaw_axis_position": [
-          -0.09,
-          -0.06,
+          -0.054,
+          -0.036,
           0
         ],
-        "rest_yaw": -2.530727415391778,
-        "rest_yaw_deg": -145
+        "rest_yaw": -2.5830872929516078,
+        "rest_yaw_deg": -148
       }
     ]
   },
@@ -108,8 +108,8 @@
     ],
     "limits_rad": {
       "coxa": [
-        -0.6108652381980153,
-        0.6108652381980153
+        -0.3490658503988659,
+        0.3490658503988659
       ],
       "femur": [
         -1.0471975511965976,
@@ -122,8 +122,8 @@
     },
     "limits_deg": {
       "coxa": [
-        -35,
-        35
+        -20,
+        20
       ],
       "femur": [
         -59.999999999999993,
@@ -136,117 +136,117 @@
     },
     "nominal_stance_q": [
       0,
-      0.051048321650407957,
-      -1.7042943529299062
+      0.099057218883313647,
+      -1.848913287523569
     ],
     "nominal_stance_q_deg": [
       0,
-      2.9248533817946809,
-      -97.648873470863208
+      5.6755605723174734,
+      -105.93492806075859
     ],
     "nominal_note": "Same for all 8 legs."
   },
   "mass": {
-    "total": 2.5580763025000004,
-    "body_incl_coxa_servos_battery_electronics": 0.93001418250000034,
-    "battery": 0.185,
-    "per_leg_moving": 0.203507765,
+    "total": 0.70826569799999994,
+    "body_incl_coxa_servos_battery_electronics": 0.31010332999999995,
+    "battery": 0.058,
+    "per_leg_moving": 0.049770296000000006,
     "parts": {
-      "body_frame": 0.19001418250000002,
-      "electronics": 0.075,
-      "coxa_link": 0.013035915,
-      "femur_link": 0.0172011975,
-      "tibia_link": 0.0242706525,
-      "foot": 0.003,
-      "horn": 0.006,
-      "cable_leg": 0.008
+      "coxa_link": 0.0064179449999999996,
+      "femur_link": 0.007135749,
+      "tibia_link": 0.004816602,
+      "foot": 0.001,
+      "horn": 0,
+      "cable_leg": 0.002,
+      "body_frame": 0.05950333,
+      "electronics": 0.079
     },
-    "servo": 0.06,
+    "servo": 0.0142,
     "body_com": [
-      -0.00099460848813453465,
+      0.0021428341320939705,
       0,
-      -0.038445713477600632
+      -0.018835742847392194
     ],
     "body_inertia_about_com": [
       [
-        0.0017476135026867152,
-        -5.4210108624275222E-20,
-        -5.9702150332194E-6
+        0.00016517114598319567,
+        0,
+        -7.4426011220921116E-6
       ],
       [
-        -5.4210108624275222E-20,
-        0.0025199247778987651,
-        8.4703294725430034E-22
+        0,
+        0.00024211295055358376,
+        2.1175823681357508E-22
       ],
       [
-        -5.9702150332194E-6,
-        8.4703294725430034E-22,
-        0.0041105951904960737
+        -7.4426011220921116E-6,
+        2.1175823681357508E-22,
+        0.00037853827522810478
       ]
     ],
     "links": {
       "coxa": {
-        "mass": 0.079035915,
-        "com_along_link": 0.033730208285688859,
+        "mass": 0.020617945,
+        "com_along_link": 0.020587962379373895,
         "inertia_about_com_link_axes": [
           [
-            1.1855387249999998E-5,
+            3.0926917499999996E-6,
             0,
             0
           ],
           [
             0,
-            1.7719064095374696E-5,
+            2.2814127423375665E-6,
             0
           ],
           [
             0,
             0,
-            1.7719064095374696E-5
+            2.2814127423375665E-6
           ]
         ],
         "carries": "coxa link + the next joint's servo case"
       },
       "femur": {
-        "mass": 0.0912011975,
-        "com_along_link": 0.063749753806686585,
+        "mass": 0.023335749000000003,
+        "com_along_link": 0.036744212709864166,
         "inertia_about_com_link_axes": [
           [
-            1.3680179624999998E-5,
+            3.50036235E-6,
             0,
             0
           ],
           [
             0,
-            5.4928045730149275E-5,
+            4.5015462522346295E-6,
             0
           ],
           [
             0,
             0,
-            5.4928045730149275E-5
+            4.5015462522346295E-6
           ]
         ],
         "carries": "femur link + the next joint's servo case"
       },
       "tibia": {
-        "mass": 0.033270652500000004,
-        "com_along_link": 0.045835930629854638,
+        "mass": 0.005816602,
+        "com_along_link": 0.030475440162486617,
         "inertia_about_com_link_axes": [
           [
-            4.990597875E-6,
+            8.724903E-7,
             0,
             0
           ],
           [
             0,
-            3.2685879974099539E-5,
+            2.1298996586959913E-6,
             0
           ],
           [
             0,
             0,
-            3.2685879974099539E-5
+            2.1298996586959913E-6
           ]
         ],
         "carries": "tibia link + foot"
@@ -255,93 +255,97 @@
     "note": "The servo case of joint j+1 rides on link j (femur servo on the coxa bracket, knee servo at the femur's knee end). Coxa servos are in the body."
   },
   "actuator": {
-    "model": "Feetech STS3215-C018 / Waveshare ST3215 12 V (1:345, metal gears)",
+    "model": "Feetech SCS0009 / SC-0090-C001, 6 V (1:416, copper and steel gears)",
     "joints": "all 24",
-    "gear_ratio": 345,
-    "stall_torque_at_12V": 2.941995,
-    "rated_torque_at_12V": 0.9806649999999999,
-    "no_load_speed_at_12V": 4.71710608647116,
+    "gear_ratio": 416,
     "torque_and_speed_scale_with_voltage": true,
-    "supply": "3S LiPo direct: 12.6 V full, 11.1 V nominal, 10.5 V cut-off",
-    "design_voltage_for_checks": 10.5,
-    "stall_current": 2.7,
-    "rated_current": 0.9,
+    "design_voltage_for_checks": 5.7,
+    "stall_current": 1,
+    "rated_current": 0.4,
     "backlash_max": 0.0087266462599716477,
-    "encoder_resolution": 0.0015339807878856412,
-    "output_torque_per_amp": 1.0787315,
+    "encoder_resolution": 0.0051132692929521375,
+    "output_torque_per_amp": 0.25333845833333335,
     "reflected_rotor_inertia": "unknown: identify on the bench",
-    "source": "Waveshare ST3215 wiki (docs.waveshare.com/ST3215_Servo), Dec 2026"
+    "stall_torque_at_6V": 0.22555294999999997,
+    "rated_torque_at_6V": 0.068646549999999987,
+    "no_load_speed_at_6V": 10.471975511965976,
+    "supply": "2S LiPo (7.4 V nominal) through a 6 V regulator, 6 A continuous and 8 A peak for all 24 servos together",
+    "peak_supply_current_all_servos": 8,
+    "overload_protection": "Servo cuts to 20 % torque after 2 s above 80 % of stall torque; shuts down at 70 C.",
+    "feedback": "position 10 bit over 300 deg (potentiometer), speed, load as PWM duty (not a torque sensor), voltage, temperature",
+    "command": "position target, optional run time and run speed; half-duplex bus at 1 Mbps",
+    "source": "Feetech SCS0009 product page and drawing, Dec 2026. Not measured yet: the leg test will correct speed, friction and lag."
   },
   "stance": {
-    "hip_plane_height_above_foot_centre": 0.115,
-    "hip_plane_height_above_ground": 0.123,
-    "foot_radial_distance_from_yaw_axis": 0.13,
-    "ground_clearance_under_body": 0.06359999999999999,
+    "hip_plane_height_above_foot_centre": 0.06,
+    "hip_plane_height_above_ground": 0.065,
+    "foot_radial_distance_from_yaw_axis": 0.066,
+    "ground_clearance_under_body": 0.021900000000000003,
     "footprint_note": "Feet on a circle-ish pattern: each foot rf out from its yaw axis along rest_yaw.",
     "foot_positions_xy": [
       [
-        0.19648976575756893,
-        0.134564936725636
+        0.10997117434632411,
+        0.070974671439391512
       ],
       [
-        0.074462618632336941,
-        0.18216004070216807
+        0.03508205697676637,
+        0.099751104535078516
       ],
       [
-        -0.074462618632336941,
-        0.1821600407021681
+        -0.035082056976766376,
+        0.099751104535078516
       ],
       [
-        -0.19648976575756893,
-        0.13456493672563596
+        -0.10997117434632411,
+        0.070974671439391512
       ],
       [
-        0.19648976575756893,
-        -0.134564936725636
+        0.10997117434632411,
+        -0.070974671439391512
       ],
       [
-        0.074462618632336941,
-        -0.18216004070216807
+        0.03508205697676637,
+        -0.099751104535078516
       ],
       [
-        -0.074462618632336941,
-        -0.1821600407021681
+        -0.035082056976766376,
+        -0.099751104535078516
       ],
       [
-        -0.19648976575756893,
-        -0.13456493672563596
+        -0.10997117434632411,
+        -0.070974671439391512
       ]
     ],
-    "stance_length_x": 0.39297953151513787,
-    "stance_width_y": 0.36432008140433619,
+    "stance_length_x": 0.21994234869264823,
+    "stance_width_y": 0.19950220907015703,
     "overall_span_cad_x_y_z": [
-      0.463,
-      0.429,
-      0.142
+      0.28,
+      0.256,
+      0.081
     ],
     "height_range_tested": [
-      0.09,
-      0.135
+      0.055,
+      0.069999999999999993
     ]
   },
   "foot": {
-    "shape": "hemispherical TPU cap",
-    "radius": 0.008,
+    "shape": "short cylinder with a 1 mm rubber cap",
+    "radius": 0.005,
     "friction_assumed_min": 0.6
   },
   "tof": {
-    "model": "VL53L8CX 8x8 multizone, 65 deg FoV",
+    "model": "VL53L5CX 8x8 multizone, 65 deg FoV",
     "count": 2,
     "positions": [
       [
-        0.1041,
-        0.02,
-        -0.0328
+        0.072,
+        0.01,
+        -0.0307
       ],
       [
-        0.1041,
-        -0.02,
-        -0.0328
+        0.072,
+        -0.01,
+        -0.0307
       ]
     ],
     "boresight": [
@@ -357,190 +361,190 @@
       ]
     ],
     "tilt_below_horizontal_deg": 35.7,
-    "note": "On the printed wedge under the front of the top plate; both look straight ahead, 40 mm apart."
+    "note": "On the printed wedge under the front of the top plate, 20 mm apart."
   },
   "imu": {
     "model": "BNO085",
     "position": [
       0,
       0,
-      -0.0179
+      -0.0228
     ],
     "axes": "aligned with body frame"
   },
   "performance": {
-    "top_speed_target": 0.1,
-    "note": "Tetrapod gait, stride 60 mm, lift 35 mm, duty 0.50 at 0.10 m/s (0.55 below that; duty 0.55 at 0.10 m/s uses 87 % of the knee torque-speed line). 0.12 m/s exceeds the 80 % limit at 10.5 V. Ripple gait (duty 0.75) for rough ground up to ~0.04 m/s.",
+    "top_speed_target": 0.05,
+    "note": "Stride 32 mm, lift 18 mm. Tetrapod up to 0.05 m/s (0.06 passes with less reserve), ripple 0.02 m/s on rough ground.",
     "tests": [
       {
         "case": "Stand, 4 feet down (worst static)",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          4.1927498953681121E-8,
-          0.44463538729736718,
-          0.21736925528886247
+          1.0893729563925181E-8,
+          0.060296134719130819,
+          0.047202036728816323
         ],
-        "rms_torque_max": 0.29221321976044384,
-        "torque_speed_use": 0.1727304594293447,
-        "stability_margin": 0.11134367089112407,
-        "friction_use": 4.3971816557656773E-8,
-        "pack_current": 4.8800530157656272
+        "rms_torque_max": 0.039084476693364581,
+        "torque_speed_use": 0.28139841037725133,
+        "stability_margin": 0.059249403267105948,
+        "friction_use": 7.8761425295986868E-8,
+        "pack_current": 4.0840656979440562
+      },
+      {
+        "case": "Tetrapod walk 0.03 m/s",
+        "pass": true,
+        "peak_torque_coxa_femur_knee": [
+          0.000980103023827419,
+          0.060686943267605035,
+          0.04735194924864751
+        ],
+        "rms_torque_max": 0.03910731912813957,
+        "torque_speed_use": 0.2840973074719565,
+        "stability_margin": 0.059271524938807718,
+        "friction_use": 0.007069453634414532,
+        "pack_current": 4.0992573787102691
+      },
+      {
+        "case": "Tetrapod walk 0.05 m/s, duty 0.50 (top speed)",
+        "pass": true,
+        "peak_torque_coxa_femur_knee": [
+          0.0020095052077643573,
+          0.062379645926433074,
+          0.053837209535292321
+        ],
+        "rms_torque_max": 0.040695250660293524,
+        "torque_speed_use": 0.29719674006030505,
+        "stability_margin": 0.057093017480329425,
+        "friction_use": 0.014704570298062014,
+        "pack_current": 4.1906374074211792
       },
       {
         "case": "Tetrapod walk 0.06 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.015087688422643819,
-          0.45341780138194776,
-          0.21956455945346223
+          0.0039161193615205167,
+          0.062042408095979294,
+          0.048081814619578139
         ],
-        "rms_torque_max": 0.29305558352936811,
-        "torque_speed_use": 0.52072184174215608,
-        "stability_margin": 0.11134367089112407,
-        "friction_use": 0.015748676293089719,
-        "pack_current": 4.953889242144137
+        "rms_torque_max": 0.039218390163376311,
+        "torque_speed_use": 0.40860446796299027,
+        "stability_margin": 0.059318550967835768,
+        "friction_use": 0.028055001656556378,
+        "pack_current": 4.1484462172829391
       },
       {
-        "case": "Tetrapod walk 0.10 m/s, duty 0.50 (top speed)",
+        "case": "Tetrapod sideways 0.04 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.031016524430453538,
-          0.46795572343151293,
-          0.26147079486757191
+          0.0017791149162249996,
+          0.064007613710292177,
+          0.051738766537362216
         ],
-        "rms_torque_max": 0.30476795131357609,
-        "torque_speed_use": 0.73534461184487165,
-        "stability_margin": 0.1069975885017394,
-        "friction_use": 0.032593004640917585,
-        "pack_current": 5.1807460874170657
-      },
-      {
-        "case": "Tetrapod walk 0.12 m/s",
-        "pass": false,
-        "peak_torque_coxa_femur_knee": [
-          0.0602767756962844,
-          0.48113276556961937,
-          0.23257078485067215
-        ],
-        "rms_torque_max": 0.29515204785634813,
-        "torque_speed_use": 1.0405114468599814,
-        "stability_margin": 0.11134367089112407,
-        "friction_use": 0.062128680202420343,
-        "pack_current": 5.1841273346410315
-      },
-      {
-        "case": "Tetrapod sideways 0.08 m/s",
-        "pass": true,
-        "peak_torque_coxa_femur_knee": [
-          0.026421477411207067,
-          0.47481787816869681,
-          0.2495421403371999
-        ],
-        "rms_torque_max": 0.2928608615671065,
-        "torque_speed_use": 0.7425802852719221,
-        "stability_margin": 0.12625057578942284,
-        "friction_use": 0.019860490064289898,
-        "pack_current": 5.0499395356399042
+        "rms_torque_max": 0.039255114537676911,
+        "torque_speed_use": 0.30819250707087675,
+        "stability_margin": 0.066410430514984159,
+        "friction_use": 0.0087352209758111178,
+        "pack_current": 4.1308454976636053
       },
       {
         "case": "Tetrapod turn on the spot 0.5 rad/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.046616340263953761,
-          0.44995842781765527,
-          0.063958039043138556
+          0.00540418262297604,
+          0.059784296815353029,
+          0.021930772434337713
         ],
-        "rms_torque_max": 0.29465317248931289,
-        "torque_speed_use": 0.764733053391663,
-        "stability_margin": 0.13459606900423629,
-        "friction_use": 0.056748723684919483,
-        "pack_current": 4.9545837840976841
+        "rms_torque_max": 0.039198674080435009,
+        "torque_speed_use": 0.39570861317613326,
+        "stability_margin": 0.071291785244277539,
+        "friction_use": 0.046811068354273483,
+        "pack_current": 4.1172061466769732
       },
       {
-        "case": "Ripple walk 0.04 m/s (rough ground)",
+        "case": "Ripple walk 0.02 m/s (rough ground)",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.028980225075635364,
-          0.34038789261173763,
-          0.13258884608804167
+          0.0018975523444447889,
+          0.047148369352159485,
+          0.027182951113953732
         ],
-        "rms_torque_max": 0.235423740560148,
-        "torque_speed_use": 0.780842954240364,
-        "stability_margin": 0.1367121551008065,
-        "friction_use": 0.020079284834687273,
-        "pack_current": 4.3243812402523893
+        "rms_torque_max": 0.0315165525847343,
+        "torque_speed_use": 0.33335513554029633,
+        "stability_margin": 0.072498145725978735,
+        "friction_use": 0.008715004547078983,
+        "pack_current": 3.7602168958965114
       },
       {
-        "case": "Ripple uphill 20 deg slope 0.03 m/s",
+        "case": "Ripple uphill 20 deg slope 0.015 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.19702525552299491,
-          0.33533938391233892,
-          0.32960183974678336
+          0.027079210085160087,
+          0.04863949536141874,
+          0.06250902244115962
         ],
-        "rms_torque_max": 0.22518038481489916,
-        "torque_speed_use": 0.587656872396033,
-        "stability_margin": 0.10292201182772889,
-        "friction_use": 0.37526620040968189,
-        "pack_current": 5.1380317191101508
+        "rms_torque_max": 0.0384246854297421,
+        "torque_speed_use": 0.30507519143328804,
+        "stability_margin": 0.056861338560380129,
+        "friction_use": 0.36883634776114155,
+        "pack_current": 4.1501188308019321
       },
       {
-        "case": "Ripple across 20 deg slope 0.03 m/s",
+        "case": "Ripple across 20 deg slope 0.015 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.15868383911430015,
-          0.38320760873735216,
-          0.31645716087818504
+          0.024254590081537557,
+          0.052239557105633244,
+          0.055113708763857232
         ],
-        "rms_torque_max": 0.24413789668123725,
-        "torque_speed_use": 0.5869390783102677,
-        "stability_margin": 0.12585492654429303,
-        "friction_use": 0.37420008077771222,
-        "pack_current": 5.184239626673607
+        "rms_torque_max": 0.040963412700020893,
+        "torque_speed_use": 0.260549325957828,
+        "stability_margin": 0.065941375413129763,
+        "friction_use": 0.36854540948862324,
+        "pack_current": 4.1245152614973151
       },
       {
-        "case": "Tetrapod uphill 15 deg 0.06 m/s",
+        "case": "Tetrapod uphill 15 deg 0.03 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.21978325863495266,
-          0.46755132452794157,
-          0.44368161922195309
+          0.030359466296341467,
+          0.063896502160452964,
+          0.082076057909302308
         ],
-        "rms_torque_max": 0.28727814122445683,
-        "torque_speed_use": 0.52198952532096421,
-        "stability_margin": 0.086995380580650788,
-        "friction_use": 0.28328274329221292,
-        "pack_current": 5.7396821868082259
+        "rms_torque_max": 0.040057118846326067,
+        "torque_speed_use": 0.40399692952470473,
+        "stability_margin": 0.048493273183158436,
+        "friction_use": 0.27459476389415238,
+        "pack_current": 4.4637158758040636
       },
       {
-        "case": "Crouched (h 90 mm) tetrapod 0.06 m/s",
+        "case": "Crouched (h 55 mm) tetrapod 0.03 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.013142553088428688,
-          0.45720750749651373,
-          0.18757790431873764
+          0.00093675969799814367,
+          0.060826602609259907,
+          0.046355575703353934
         ],
-        "rms_torque_max": 0.29491396143202603,
-        "torque_speed_use": 0.54115787956802885,
-        "stability_margin": 0.11135882530340788,
-        "friction_use": 0.014839972001593793,
-        "pack_current": 4.8402292765704331
+        "rms_torque_max": 0.039171633224028585,
+        "torque_speed_use": 0.28473092461059341,
+        "stability_margin": 0.059277245293655308,
+        "friction_use": 0.0069246576017752831,
+        "pack_current": 4.0765898029282761
       },
       {
-        "case": "Tall (h 135 mm) tetrapod 0.06 m/s",
+        "case": "Tall (h 70 mm) tetrapod 0.03 m/s",
         "pass": true,
         "peak_torque_coxa_femur_knee": [
-          0.015799696458500826,
-          0.45470135679040274,
-          0.20539951733549736
+          0.0010339568202040396,
+          0.060720218086994113,
+          0.046141252549640237
         ],
-        "rms_torque_max": 0.29408507455764454,
-        "torque_speed_use": 0.56143934450030841,
-        "stability_margin": 0.11133915759125676,
-        "friction_use": 0.016158340428858404,
-        "pack_current": 4.9253120256685587
+        "rms_torque_max": 0.0391588379745632,
+        "torque_speed_use": 0.28421126709757338,
+        "stability_margin": 0.059261870021997835,
+        "friction_use": 0.0072575726713111693,
+        "pack_current": 4.0969036941057606
       }
     ],
-    "rated_torque_rule": "Every joint stays under its rated continuous torque (0.98 N*m at 12 V, 0.86 at 10.5 V) in every tested case, including walking at nominal height."
+    "rated_torque_rule": "RMS torque of every joint stays under the rated 0.069 N*m (6 V) in every tested case. Short peaks reach 0.082 N*m uphill, 36 % of stall."
   }
 }

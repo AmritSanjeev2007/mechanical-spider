@@ -70,12 +70,14 @@ pub struct ScanEncoder {
 impl ScanEncoder {
     fn new(side: usize, features: usize, device: &Device) -> Self {
         assert!(side >= 31, "the scan needs at least 31 points a side for the encoder's convolutions");
-        let s1 = conv_out(side, 8, 4);
-        let s2 = conv_out(s1, 4, 2);
+        // The planner's 37 × 37 map starts with smaller windows, to see a foothold.
+        let [(k1, d1), (k2, d2)] = if side < 64 { [(5, 2), (3, 2)] } else { [(8, 4), (4, 2)] };
+        let s1 = conv_out(side, k1, d1);
+        let s2 = conv_out(s1, k2, d2);
         let s3 = conv_out(s2, 3, 2);
         Self {
-            conv1: Conv2dConfig::new([1, 16], [8, 8]).with_stride([4, 4]).init(device),
-            conv2: Conv2dConfig::new([16, 32], [4, 4]).with_stride([2, 2]).init(device),
+            conv1: Conv2dConfig::new([1, 16], [k1, k1]).with_stride([d1, d1]).init(device),
+            conv2: Conv2dConfig::new([16, 32], [k2, k2]).with_stride([d2, d2]).init(device),
             conv3: Conv2dConfig::new([32, 64], [3, 3]).with_stride([2, 2]).init(device),
             output: LinearConfig::new(64 * s3 * s3, features).init(device),
         }

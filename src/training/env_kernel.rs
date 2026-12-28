@@ -75,7 +75,7 @@ fn xorshift(state: u32) -> u32 {
 
 /// Uniform in `[0, 1)` from a generator state; returns (new state, value).
 #[cube]
-fn uniform(state: u32) -> (u32, f32) {
+pub fn uniform(state: u32) -> (u32, f32) {
     let next = xorshift(state);
     (next, ((next >> 8) as f32) / 16777216.0)
 }

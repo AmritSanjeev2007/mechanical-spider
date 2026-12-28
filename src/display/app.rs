@@ -294,8 +294,10 @@ impl Display {
             .map_err(|e| format!("failed to create ImGui renderer: {e}"))?;
 
         let mut camera = OrbitCamera::default();
-        if walk.is_some() {
-            // The robot is 0.4 m long and walks along +X: see it from its front left, close by.
+        // The planner trains the real robot, which is a fifteenth of the demo spider.
+        let small = training.as_ref().is_some_and(|t| t.spider.physics.leg_radius < 0.02);
+        if walk.is_some() || small {
+            // The robot is 0.28 m long and walks along +X: see it from its front left, close by.
             camera.distance = walk_view::CAMERA_DISTANCE;
             camera.rotate_world_z(125f32.to_radians());
             camera.rotate_local_x(-15f32.to_radians());
@@ -318,7 +320,10 @@ impl Display {
             demo: DemoSpider::new(&terrain),
             terrain,
             simulate: false,
-            mesh_style: MeshStyle::default(),
+            mesh_style: match &training {
+                Some(training) if small => walk_view::robot_style(&training.spider),
+                _ => MeshStyle::default(),
+            },
             show_mesh: true,
             gpu_demo: None,
             gpu_running: false,
@@ -419,8 +424,10 @@ impl Display {
             // Training mode: only the round winner's replay, and its target.
             if let Some(winner) = &view.winner {
                 self.mesh_renderer.draw(&gl, &view.spider, &self.mesh_style, &lighting);
-                let target = glam::Vec3::from_array(winner.target) + glam::Vec3::Z * 0.15;
-                self.mesh_renderer.draw_balls(&gl, &[(target, 0.15, [0.2, 0.9, 0.3])], &lighting);
+                // The marker is as large as the goal is wide, near enough.
+                let radius = if view.spider.physics.leg_radius < 0.02 { 0.015 } else { 0.15 };
+                let target = glam::Vec3::from_array(winner.target) + glam::Vec3::Z * radius;
+                self.mesh_renderer.draw_balls(&gl, &[(target, radius, [0.2, 0.9, 0.3])], &lighting);
             }
         } else if let Some(view) = &self.drive {
             self.mesh_renderer.draw(&gl, &view.spider, &self.mesh_style, &lighting);

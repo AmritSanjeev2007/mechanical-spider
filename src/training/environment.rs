@@ -113,6 +113,38 @@ pub struct Observation {
     pub targets: Vec<f32>,
 }
 
+/// Many robots or spiders learning side by side: what [`Trainer`](super::Trainer) needs of them.
+pub trait Environment {
+    fn count(&self) -> usize;
+    /// Actions per robot.
+    fn action_count(&self) -> usize;
+    /// Values per robot in [`Observation::body`].
+    fn observation_count(&self) -> usize;
+    /// Length of a pose in [`StepResult::final_poses`].
+    fn pose_len(&self) -> usize;
+    fn steps_per_second(&self) -> f32;
+    /// The curriculum level terrain number `terrain` belongs to.
+    fn level(&self, terrain: usize) -> usize {
+        terrain
+    }
+    /// Steps every robot with `actions` (`[count * action_count]`, in −1 to 1).
+    fn step(&mut self, actions: &[f32]) -> StepResult;
+    /// The observation every robot is in now.
+    fn observe(&self) -> Observation;
+}
+
+/// A different, non-zero random generator state for every environment.
+pub(crate) fn seeds(count: usize, seed: u64) -> Vec<u32> {
+    (0..count as u64)
+        .map(|i| {
+            let mut z = seed.wrapping_add((i + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) as u32) | 1
+        })
+        .collect()
+}
+
 pub struct GpuEnvironment {
     solver: GpuSolver,
     pub config: EnvConfig,
@@ -170,16 +202,7 @@ impl GpuEnvironment {
         cfg[CFG_STANCE_HEIGHT] = spider.head_position().z;
         cfg[CFG_JOINT_NOISE] = config.joint_noise;
 
-        // A different, non-zero generator state for every environment.
-        let rng: Vec<u32> = (0..count as u64)
-            .map(|i| {
-                let mut z = seed.wrapping_add((i + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                ((z ^ (z >> 31)) as u32) | 1
-            })
-            .collect();
-
+        let rng = seeds(count, seed);
         let dofs = topology.dofs;
         let pose_len = topology.pose_len();
         let zeros = |n: usize| client.create_from_slice(f32::as_bytes(&vec![0.0f32; n]));
@@ -205,44 +228,6 @@ impl GpuEnvironment {
         let no_actions = zeros(count * dofs);
         environment.run_env_kernel(no_actions, true);
         environment
-    }
-
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    /// Actions per environment.
-    pub fn action_count(&self) -> usize {
-        self.solver.torque_count()
-    }
-
-    /// Length of a pose in [`StepResult::final_poses`].
-    pub fn pose_len(&self) -> usize {
-        self.solver.topology().pose_len()
-    }
-
-    /// Steps every environment with `actions` (`[count * action_count]`, in `[-1, 1]`).
-    pub fn step(&mut self, actions: &[f32]) -> StepResult {
-        assert_eq!(actions.len(), self.count * self.action_count());
-        let actions = self.solver.client.create_from_slice(f32::as_bytes(actions));
-        self.solver.step_pd_handle(actions.clone(), self.config.gains);
-        self.run_env_kernel(actions, false);
-        StepResult {
-            rewards: self.read_f32(&self.rewards),
-            dones: self.read_f32(&self.dones),
-            finished: self.read_f32(&self.finished),
-            final_poses: self.read_f32(&self.final_poses),
-        }
-    }
-
-    /// The observation every environment is in now.
-    pub fn observe(&self) -> Observation {
-        Observation {
-            body: self.read_f32(&self.observations),
-            scan_poses: self.read_f32(&self.scan_poses),
-            terrain_index: u32::from_bytes(&self.solver.client.read_one_unchecked(self.solver.terrain_index.clone())).to_vec(),
-            targets: self.read_f32(&self.targets),
-        }
     }
 
     fn read_f32(&self, handle: &Handle) -> Vec<f32> {
@@ -287,6 +272,54 @@ impl GpuEnvironment {
                 self.feet,
                 init,
             );
+        }
+    }
+}
+
+impl Environment for GpuEnvironment {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Actions per environment.
+    fn action_count(&self) -> usize {
+        self.solver.torque_count()
+    }
+
+    /// Length of a pose in [`StepResult::final_poses`].
+    fn pose_len(&self) -> usize {
+        self.solver.topology().pose_len()
+    }
+
+    fn observation_count(&self) -> usize {
+        OBSERVATION
+    }
+
+    fn steps_per_second(&self) -> f32 {
+        60.0
+    }
+
+    /// Steps every environment with `actions` (`[count * action_count]`, in `[-1, 1]`).
+    fn step(&mut self, actions: &[f32]) -> StepResult {
+        assert_eq!(actions.len(), self.count * self.action_count());
+        let actions = self.solver.client.create_from_slice(f32::as_bytes(actions));
+        self.solver.step_pd_handle(actions.clone(), self.config.gains);
+        self.run_env_kernel(actions, false);
+        StepResult {
+            rewards: self.read_f32(&self.rewards),
+            dones: self.read_f32(&self.dones),
+            finished: self.read_f32(&self.finished),
+            final_poses: self.read_f32(&self.final_poses),
+        }
+    }
+
+    /// The observation every environment is in now.
+    fn observe(&self) -> Observation {
+        Observation {
+            body: self.read_f32(&self.observations),
+            scan_poses: self.read_f32(&self.scan_poses),
+            terrain_index: u32::from_bytes(&self.solver.client.read_one_unchecked(self.solver.terrain_index.clone())).to_vec(),
+            targets: self.read_f32(&self.targets),
         }
     }
 }

@@ -3,11 +3,12 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::gpu_physics::kernel::{ANCHOR_FLOATS, TERRAIN_HEADER};
 use crate::gpu_physics::solver::WORKGROUP;
 use crate::gpu_physics::{GpuSolver, ServoModel, SpiderMech, Velocities};
+use crate::robot::RobotDesign;
 use crate::terrain::{HeightField, Terrain};
 
 use super::controller::{COMMAND_FLOATS, CONFIG_FLOATS, JOINTS, LEGS, STATE_FLOATS};
@@ -15,7 +16,9 @@ use super::kernel::walk_kernel;
 use super::{WalkCommand, WalkConfig};
 
 /// Bodies per leg: hip, coxa, femur, tibia. The last ends in the foot.
-const LEG_BODIES: usize = 4;
+pub(crate) const LEG_BODIES: usize = 4;
+/// How far from the centre the ground's slope is read when a robot is placed, in m: about where its feet stand.
+pub(crate) const STANCE_REACH: f32 = 0.1;
 
 pub struct WalkSimulation {
     pub solver: GpuSolver,
@@ -23,9 +26,10 @@ pub struct WalkSimulation {
     config: WalkConfig,
     /// The robot in its nominal stance on `z = 0`.
     robot: SpiderMech,
-    config_buffer: Handle,
-    states: Handle,
-    targets: Handle,
+    pub(crate) config_buffer: Handle,
+    pub(crate) states: Handle,
+    /// The servos' targets, written by [`control`](Self::control).
+    pub(crate) targets: Handle,
     /// Whether feet aim for the terrain's true height, as a perfect height map would tell.
     pub use_map: bool,
 }
@@ -74,9 +78,23 @@ impl WalkSimulation {
     /// (its z is ignored), facing `yaw`, standing on the surface and tilted
     /// with it. Call before the first step: the walking state is not reset.
     pub fn place(&mut self, env: usize, index: u32, terrain: &HeightField, at: Vec3, yaw: f32) {
-        let up = terrain.normal(at.x, at.y);
+        // The slope across the whole stance, not at one point: that may be the face of a step.
+        let height = |x: f32, y: f32| terrain.height(at.x + x, at.y + y);
+        let slope = Vec2::new(
+            height(STANCE_REACH, 0.0) - height(-STANCE_REACH, 0.0),
+            height(0.0, STANCE_REACH) - height(0.0, -STANCE_REACH),
+        ) / (2.0 * STANCE_REACH);
+        let up = Vec3::new(-slope.x, -slope.y, 1.0).normalize();
         let tilt = Quat::from_rotation_arc(Vec3::Z, up) * Quat::from_rotation_z(yaw);
-        let ground = Vec3::new(at.x, at.y, terrain.height(at.x, at.y));
+        // High enough that no foot starts inside the ground.
+        let rise = RobotDesign::feet(&self.robot)
+            .into_iter()
+            .map(|foot| {
+                let p = tilt * self.robot.ball(foot).position().with_z(0.0);
+                height(p.x, p.y) - slope.dot(p.truncate())
+            })
+            .fold(height(0.0, 0.0), f32::max);
+        let ground = Vec3::new(at.x, at.y, rise);
         let mut robot = self.robot.clone();
         robot.set_head_pose(ground + up * self.robot.head_position().z, tilt);
         robot.update_kinematics();
@@ -88,7 +106,13 @@ impl WalkSimulation {
     pub fn step(&mut self, commands: &[WalkCommand]) {
         assert_eq!(commands.len(), self.count(), "one command per robot");
         let commands: Vec<f32> = commands.iter().flat_map(|c| c.to_array()).collect();
-        let commands = self.solver.client.create_from_slice(f32::as_bytes(&commands));
+        self.control(self.solver.client.create_from_slice(f32::as_bytes(&commands)));
+        self.solver.step_servo_handle(self.targets.clone(), &self.servo);
+    }
+
+    /// Runs every robot's controller, with the commands already on the GPU
+    /// (`COMMAND_FLOATS` each). Moves nothing: [`targets`](Self::targets) has what the servos should do.
+    pub(crate) fn control(&self, commands: Handle) {
         let n = self.count();
         let s = &self.solver;
         let bodies = s.topology().bodies;
@@ -114,7 +138,6 @@ impl WalkSimulation {
                 self.use_map,
             );
         }
-        self.solver.step_servo_handle(self.targets.clone(), &self.servo);
     }
 
     /// The controllers' states, `STATE_FLOATS` per robot.

@@ -42,6 +42,11 @@ pub enum Generator {
     /// layers of finer detail, each twice as fine and `roughness` times as
     /// tall as the last.
     Noise { amplitude: f32, wavelength: f32, octaves: u32, roughness: f32, seed: u64 },
+    /// Trenches across `direction` (a unit XY direction), `width` wide and
+    /// `depth` deep, one every `pitch`.
+    Gaps { direction: Vec2, width: f32, pitch: f32, depth: f32 },
+    /// Square blocks with sides of `side`, their tops anywhere from 0 to `height`.
+    Blocks { side: f32, height: f32, seed: u64 },
     /// The heights of several generators added together, for example rough
     /// ground on top of hills on top of a slope.
     Layered(Vec<Generator>),
@@ -102,10 +107,26 @@ impl<'a> Sampler<'a> {
                 Generator::Stairs { direction, step_height, step_depth } => {
                     step_height * (direction.dot(p) / step_depth).floor()
                 }
+                Generator::Gaps { direction, width, pitch, depth } => {
+                    if direction.dot(p).rem_euclid(*pitch) < *width { -depth } else { 0.0 }
+                }
+                Generator::Blocks { side, height, seed } => {
+                    let cell = (p / *side).floor();
+                    height * hash(cell.x as i32, cell.y as i32, *seed)
+                }
                 Generator::Noise { .. } | Generator::Layered(_) => unreachable!("built as their own samplers"),
             },
         }
     }
+}
+
+/// An even draw from 0 to 1 that is always the same for the same cell and seed.
+fn hash(x: i32, y: i32, seed: u64) -> f32 {
+    let mut z = seed ^ ((x as u32 as u64) << 32 | y as u32 as u64);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// The `noise` crate takes a 32-bit seed; fold both halves of ours into it
@@ -145,6 +166,21 @@ mod tests {
         // Mid-tread points of neighbouring steps are one step apart, and a tread is flat.
         assert!((field.height(0.45, 0.0) - field.height(0.15, 0.0) - 0.15).abs() < 1e-5);
         assert!((field.height(0.12, 0.0) - field.height(0.18, 0.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gaps_are_as_wide_as_asked() {
+        let field = Generator::Gaps { direction: Vec2::X, width: 0.3, pitch: 1.0, depth: 0.2 }.generate(&grid());
+        assert!((field.height(1.15, 0.0) + 0.2).abs() < 1e-5 && (field.height(-0.85, 2.0) + 0.2).abs() < 1e-5);
+        assert_eq!(field.height(1.6, 0.0), 0.0);
+    }
+
+    #[test]
+    fn blocks_have_flat_tops_of_different_heights() {
+        let field = Generator::Blocks { side: 0.5, height: 0.1, seed: 4 }.generate(&grid());
+        assert!((field.height(0.12, 0.1) - field.height(0.38, 0.3)).abs() < 1e-6);
+        let (lo, hi) = field.height_range();
+        assert!(lo >= 0.0 && lo < 0.02 && hi <= 0.1 && hi > 0.08, "{lo} {hi}");
     }
 
     #[test]
